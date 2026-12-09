@@ -173,7 +173,7 @@ if _is_xpu:
 
 if _use_aiter:
     from aiter.ops.cache import indexer_k_quant_and_cache
-if _is_gfx95_supported:
+if _is_hip:
     from sglang.srt.layers.attention.dsa import dsa_indexer_hip
 
 from sglang.srt.layers import deep_gemm_wrapper
@@ -1946,26 +1946,9 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
         if not need_chunk and not split and tp_split is None:
             assert q_fp8[:q_offset].shape[0] != 0
             with self._with_real_sm_count():
-                if _is_gfx95_supported:
+                if _is_hip:
                     logits = dsa_indexer_hip.ragged_mqa_logits(
                         self, q_fp8[:q_offset], weights[:q_offset], kv_fp8, ks, ke
-                    )
-                elif _is_hip:
-                    from aiter.ops.triton.fp8_mqa_logits import fp8_mqa_logits
-
-                    kv, scale = kv_fp8
-                    # Match the CUDA deep_gemm path (clean_logits=False): the topk
-                    # transform masks invalid positions via ks/ke/lengths, so the
-                    # -inf pre-fill of the [tokens x seq_len_kv] logits buffer is
-                    # redundant and grows quadratically with context length.
-                    logits = fp8_mqa_logits(
-                        q_fp8[:q_offset],
-                        kv,
-                        scale,
-                        weights[:q_offset],
-                        ks,
-                        ke,
-                        clean_logits=False,
                     )
                 elif _is_xpu:
                     logits = sgl_fp8_mqa_logits(
@@ -2024,25 +2007,11 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
             end = min(start + max_rows, row_hi)
 
             with self._with_real_sm_count():
-                if _is_gfx95_supported:
+                if _is_hip:
                     logits_chunk = dsa_indexer_hip.ragged_mqa_logits(
                         self, q_fp8[start:end], weights[start:end], kv_fp8,
                         ks[start:end], ke[start:end], metadata,
                     )  # fmt: skip
-                elif _is_hip:
-                    from aiter.ops.triton.fp8_mqa_logits import fp8_mqa_logits
-
-                    kv, scale = kv_fp8
-                    # clean_logits=False: topk transform handles masking (see above)
-                    logits_chunk = fp8_mqa_logits(
-                        q_fp8[start:end],
-                        kv,
-                        scale,
-                        weights[start:end],
-                        ks[start:end],
-                        ke[start:end],
-                        clean_logits=False,
-                    )
                 elif _is_xpu:
                     logits_chunk = sgl_fp8_mqa_logits(
                         q_fp8[start:end],

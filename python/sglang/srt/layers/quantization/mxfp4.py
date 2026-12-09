@@ -58,8 +58,10 @@ from sglang.srt.utils import (
     is_cpu,
     is_flashinfer_available,
     is_gfx95_supported,
+    is_gfx942_supported,
     is_hip,
     is_xpu,
+    print_warning_once,
     round_up,
     use_intel_amx_backend,
 )
@@ -159,6 +161,25 @@ def _aiter_situ_uses_a8w4() -> bool:
     """Match AITER's SiTU activation-mode precedence: A8W4 wins over A4W4, and
     gfx1250 overrides it with fp4 activations."""
     return is_gfx95_supported() and get_bool_env_var("AITER_SITUV2_A8W4", "false")
+
+
+@lru_cache(maxsize=1)
+def _aiter_situ_uses_a8w4_gfx942() -> bool:
+    """Whether gfx942 runs SiTU as A8W4: opt-in, and AITER gates its kernels by GPU."""
+    if not (is_gfx942_supported() and get_bool_env_var("AITER_SITUV2_A8W4", "false")):
+        return False
+    try:
+        from aiter.ops.flydsl.moe_kernels import a8w4_gfx942_supported
+    except ImportError:
+        supported = False
+    else:
+        supported = a8w4_gfx942_supported()
+    if not supported:
+        print_warning_once(
+            "AITER_SITUV2_A8W4=1 is ignored: this AITER build or GPU has no gfx942 "
+            "A8W4 SiTU MoE kernels, so the experts run as A16W4."
+        )
+    return supported
 
 
 def _get_flashinfer_mxfp4_device_permute_indices(
@@ -1000,19 +1021,27 @@ class Mxfp4MoEMethod(FusedMoEMethodBase):
             # A4W4 uses the generic separated layout instead; feeding it the
             # A16/A8 layout makes real-checkpoint MoE outputs nearly orthogonal.
             k3_situ = getattr(layer.moe_runner_config, "activation", None) == "situ"
+            # gfx942 SiTU kernels: same lane shuffle, w13 as separated gate/up halves;
+            # A8W4 lays that out once more.
+            situ_a16w4_separated = k3_situ and is_gfx942_supported()
+            situ_a8w4_gfx942 = situ_a16w4_separated and _aiter_situ_uses_a8w4_gfx942()
             use_aiter_gu_interleave = (
-                k3_situ and _aiter_situ_uses_gu_interleaved_weights()
+                k3_situ
+                and not situ_a16w4_separated
+                and _aiter_situ_uses_gu_interleaved_weights()
             ) or (
                 not k3_situ
                 and envs.SGLANG_USE_AITER_MOE_GU_ITLV.get()
                 and gate_up_interleaved
             )
-            if use_aiter_gu_interleave:
-                layer.w13_weight.data = shuffle_weight_a16w4(layer.w13_weight, 16, True)
+            if use_aiter_gu_interleave or situ_a16w4_separated:
+                layer.w13_weight.data = shuffle_weight_a16w4(
+                    layer.w13_weight, 16, use_aiter_gu_interleave
+                )
                 shuffled_w13_scale = shuffle_scale_a16w4(
                     layer.w13_weight_scale.view(-1, layer.w13_weight_scale.shape[-1]),
                     self.num_experts,
-                    True,
+                    use_aiter_gu_interleave,
                 )
 
                 layer.w2_weight.data = shuffle_weight_a16w4(layer.w2_weight, 16, False)
@@ -1021,6 +1050,23 @@ class Mxfp4MoEMethod(FusedMoEMethodBase):
                     self.num_experts,
                     False,
                 )
+                if situ_a8w4_gfx942:
+                    from aiter.ops.shuffle import shuffle_moe_a8w4_gfx942
+
+                    # AITER lays all four out for the A8W4 kernels it will run,
+                    # which it picks knowing whether this is an EP rank.
+                    (
+                        layer.w13_weight.data,
+                        layer.w2_weight.data,
+                        shuffled_w13_scale,
+                        shuffled_w2_scale,
+                    ) = shuffle_moe_a8w4_gfx942(
+                        w1=layer.w13_weight.data,
+                        w2=layer.w2_weight.data,
+                        w1_scale=shuffled_w13_scale,
+                        w2_scale=shuffled_w2_scale,
+                        is_ep=layer.moe_ep_size > 1,
+                    )
             else:
                 layer.w13_weight.data = shuffle_weight(
                     layer.w13_weight, is_guinterleave=False, gate_up=True
@@ -1057,6 +1103,14 @@ class Mxfp4MoEMethod(FusedMoEMethodBase):
             layer.w2_weight_scale = torch.nn.Parameter(
                 shuffled_w2_scale, requires_grad=False
             )
+            if situ_a8w4_gfx942:
+                # AITER tells its relayouts apart by this tag; Parameter() dropped it.
+                layer.w13_weight_scale.a8w4_gfx942_layout = (
+                    shuffled_w13_scale.a8w4_gfx942_layout
+                )
+                # Else the next layer's scales are carved out of blocks cached here,
+                # and torch cannot return a block that holds a live tensor.
+                torch.cuda.empty_cache()
 
             return
 
@@ -1747,6 +1801,15 @@ class Mxfp4MoEMethod(FusedMoEMethodBase):
             from aiter.ops.flydsl.moe_common import GateMode
 
             fused_moe_kwargs = {"gate_mode": GateMode.INTERLEAVE.value}
+        elif self.moe_runner_config.activation == "situ" and is_gfx942_supported():
+            if _aiter_situ_uses_a8w4_gfx942():
+                # .view() above dropped the tag AITER checks its A8W4 kernels against.
+                w13_weight.a8w4_gfx942_layout = (
+                    layer.w13_weight_scale.a8w4_gfx942_layout
+                )
+            else:
+                # Otherwise AITER_SITUV2_A8W4 / A4W4 select kernels gfx942 cannot build.
+                fused_moe_kwargs = {"quant_dtype_a": torch.bfloat16}
         quant_info = AiterMoeQuantInfo(
             w13_weight=w13_weight,
             w2_weight=w2_weight,

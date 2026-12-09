@@ -1,0 +1,3 @@
+# Output of launch_tp8_server.sh and of the check scripts.
+logs/
+*.json

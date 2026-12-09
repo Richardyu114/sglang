@@ -47,7 +47,7 @@ from sglang.srt.runtime_context import (
     get_platform,
 )
 from sglang.srt.utils.common import parse_connector_type
-from sglang.srt.utils.device import is_mps
+from sglang.srt.utils.device import is_gfx942_supported, is_mps
 
 logger = logging.getLogger(__name__)
 
@@ -254,7 +254,9 @@ def handle_model_specific_adjustments(server_args: Any):
 
         apply_kimi_k3_linear_attn_defaults(server_args)
         apply_kimi_k3_spec_backend_defaults(server_args)
-        if model_arch == "KimiK31ForConditionalGeneration" and get_platform().is_gfx95:
+        if model_arch == "KimiK31ForConditionalGeneration" and (
+            get_platform().is_gfx95 or is_gfx942_supported()
+        ):
             from sglang.srt.models.kimi_k3_amd import env_defaults
 
             env_defaults.apply_kimi_k31_rocm_env_defaults()
