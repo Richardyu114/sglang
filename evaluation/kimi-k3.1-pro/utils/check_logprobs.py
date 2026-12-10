@@ -22,8 +22,13 @@ front of every prompt and cover the indexer, the top-k and the sparse attention.
 
 import argparse
 import json
+import os
 import sys
 import urllib.request
+
+# launch_tp8_server.sh gives the server an admin key, and a server that has one
+# wants it on /flush_cache. A server without a key ignores the header.
+ADMIN_API_KEY = os.environ.get("SGLANG_ADMIN_API_KEY", "kimi-k31-admin")
 
 PROMPTS = [
     "The capital of France is",
@@ -37,11 +42,12 @@ PROMPTS = [
 ]
 
 
-def post_json(url: str, payload: dict | None) -> dict:
+def post_json(url: str, payload: dict | None, admin: bool = False) -> dict:
     data = b"" if payload is None else json.dumps(payload).encode()
-    request = urllib.request.Request(
-        url, data=data, headers={"Content-Type": "application/json"}
-    )
+    headers = {"Content-Type": "application/json"}
+    if admin:
+        headers["Authorization"] = f"Bearer {ADMIN_API_KEY}"
+    request = urllib.request.Request(url, data=data, headers=headers)
     with urllib.request.urlopen(request, timeout=600) as response:
         body = response.read().decode()
     return json.loads(body) if body.strip().startswith("{") else {}
@@ -73,7 +79,7 @@ def document_of(base_url: str, model: str, min_tokens: int) -> str:
 def complete(base_url: str, model: str, prompt: str, max_tokens: int, top: int) -> dict:
     # Without the flush a repeated prompt is served from the prefix cache, and its
     # first token comes from a one-token forward instead of a full prefill.
-    post_json(f"{base_url}/flush_cache", None)
+    post_json(f"{base_url}/flush_cache", None, admin=True)
     reply = post_json(
         f"{base_url}/v1/completions",
         {

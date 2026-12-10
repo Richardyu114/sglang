@@ -16,11 +16,13 @@ harness behind SGLang's KL consistency tests.
 
 import argparse
 import json
+import os
 import random
 import sys
 import urllib.request
 
 import numpy as np
+import requests
 
 from sglang.test import kl_test_utils
 
@@ -30,7 +32,22 @@ MODES = {
     "decode_cache_hit": kl_test_utils.test_input_output_logprobs_match_decode_cache_hit_helper,
 }
 
+# launch_tp8_server.sh gives the server an admin key, and a server that has one
+# wants it on /flush_cache. A server without a key ignores the header.
+ADMIN_API_KEY = os.environ.get("SGLANG_ADMIN_API_KEY", "kimi-k31-admin")
+
 _reports = []
+
+
+def _flush_cache(base_url, timeout_s=30):
+    """Stands in for kl_test_utils._flush_cache, which sends no admin key."""
+    response = requests.post(
+        base_url + "/flush_cache",
+        params={"timeout": timeout_s},
+        headers={"Authorization": f"Bearer {ADMIN_API_KEY}"},
+        timeout=timeout_s + 10,
+    )
+    response.raise_for_status()
 
 
 def _record_report(input_logprobs, output_logprobs, thresholds, model_name, test_name):
@@ -77,6 +94,7 @@ def main() -> int:
     # get_input_ids draws each prompt's truncation length; fix it for the first download.
     random.seed(0)
     kl_test_utils.compare_kl_divergence = _record_report
+    kl_test_utils._flush_cache = _flush_cache
 
     for mode in args.modes:
         MODES[mode](

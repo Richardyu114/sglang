@@ -8,7 +8,9 @@
 #   MODEL_PATH   checkpoint directory (default /models/Kimi-K3.1-Pro)
 #   PORT         HTTP port (default 30000)
 #   LOG_DIR      where the server log goes (default: logs/ next to this script)
-#   EXTRA_ARGS   extra sglang.launch_server arguments, appended verbatim
+#   EXTRA_ARGS   extra sglang serve arguments, appended verbatim
+#   SGLANG_ADMIN_API_KEY
+#                the server's admin key (default kimi-k31-admin); see where it is set
 #   AITER_USE_PYHIP_A8W4_MOE
 #                which AITER backend runs the W4A8 experts: 1 (the default here) pyhip,
 #                with the config per call size from pyhip's tuned table; 0 AITER's own
@@ -54,18 +56,27 @@ case "${AITER_USE_PYHIP_A8W4_MOE}" in
   *) moe_tag=a8w4-aiter ;;
 esac
 
+# A server without an admin key refuses /start_profile and /stop_profile, so the
+# launcher always sets one: the same server takes the tests and the profiler.
+# With a key, /flush_cache asks for it too. The server reads this variable, and so
+# do SGLang's clients (sglang.benchmark.serving, sglang.profiler) and utils/. The
+# default is not a secret: export your own where others can reach the port.
+export SGLANG_ADMIN_API_KEY=${SGLANG_ADMIN_API_KEY:-kimi-k31-admin}
+
 mkdir -p "${LOG_DIR}"
 log_file=${LOG_DIR}/server_tp8_${moe_tag}_$(date +%Y%m%d_%H%M%S).log
 echo "server log: ${log_file}"
 
 # 50 running requests is what the 150 KDA state slots allow, at 3 slots per request;
 # SGLang caps a larger --max-running-requests to that.
+# --mem-fraction-static 0.90 gives a KV cache of 1.2 M tokens, enough for 8 requests
+# of 128K input and 2K output tokens at once; measured, see the guide's memory budget.
 # shellcheck disable=SC2086
-python3 -m sglang.launch_server \
+sglang serve \
   --trust-remote-code \
   --model-path "${MODEL_PATH}" \
   --tp-size 8 \
-  --mem-fraction-static 0.85 \
+  --mem-fraction-static 0.90 \
   --chunked-prefill-size 16384 \
   --max-running-requests 50 \
   --cuda-graph-max-bs-decode 50 \
