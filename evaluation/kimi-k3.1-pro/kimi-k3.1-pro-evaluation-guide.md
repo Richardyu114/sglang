@@ -108,19 +108,21 @@ about ten minutes, and the last command ends with `verify_install: OK`.
 
 ### Install EvalScope
 
-Install it for the accuracy and performance tests.
+Install it for the accuracy tests.
 
 ```bash
 python3 -m venv --upgrade-deps /workspace/evalscope-venv
-/workspace/evalscope-venv/bin/pip install "evalscope[perf,deep-swe]==1.15.1"
+/workspace/evalscope-venv/bin/pip install "evalscope[deep-swe]==1.15.1"
 /workspace/evalscope-venv/bin/evalscope --version
 ```
 
 [EvalScope](https://github.com/modelscope/evalscope) is the client of the
-accuracy tests (`evalscope eval`, which `run_gpqa.sh` calls) and of the load
-tests (`evalscope perf`). The last command prints `evalscope 1.15.1`. It has a
-virtual environment of its own, about 2 GB, because in the serving environment
-it would replace datasets, fsspec and openai. Call it by its path.
+accuracy tests: `run_gpqa.sh` calls `evalscope eval`, and the `deep-swe` extra
+is for its DeepSWE benchmark. The last command prints `evalscope 1.15.1`. It
+has a virtual environment of its own, about 2 GB, because in the serving
+environment it would replace datasets, fsspec and openai. Call it by its path.
+The performance test of section 4 does not use it: it runs SGLang's own
+benchmark in the serving environment.
 
 ### Check the installation
 
@@ -213,6 +215,9 @@ The launcher is the MI355X Low-Latency recipe of the cookbook page
 gfx942 recipe, with three differences: the parts that do nothing on gfx942 are
 left out, it admits 50 running requests where the recipe has 4, and it passes
 `--mem-fraction-static 0.90` where the recipe has 0.85 (memory budget below).
+It also spells out `--page-size 64` and `--hybrid-cache-checkpoints-level 2`,
+the values SGLang takes for this model without the flags, because the prefix
+cache follows from them.
 
 ### What to read in the server log
 
@@ -383,6 +388,80 @@ changes from run to run.
 EvalScope writes the files of a run to `logs/gpqa/<timestamp>/`: the answers
 with their reasoning in `predictions/`, the score of each question in
 `reviews/`, and the report in `reports/`.
+
+### Performance
+
+```bash
+# All 36 groups
+./run_perf.sh
+# Two of them
+ISL_LIST=32768 OSL_LIST=512 CACHE_LIST="0 90" ./run_perf.sh
+# Continue a run: its finished groups are skipped
+OUT=logs/perf/<time> ./run_perf.sh
+# The table of the groups finished so far
+python3 summary_csv.py logs/perf/<time>
+```
+
+The script runs SGLang's own benchmark, `python3 -m sglang.benchmark.serving`,
+over 36 groups: input lengths (ISL) of 32K, 64K and 128K tokens, output
+lengths (OSL) of 512, 1K and 2K tokens, and cache hits of 0, 30, 60 and 90% of
+the input. A group is 64 requests at concurrency 8 with the model card's
+sampling, and every request generates exactly OSL tokens. `REQUESTS`,
+`CONCURRENCY` and `WARMUP` change the 64, the 8 and the 4 warmup requests.
+
+- Prompts: real requests of SWE-bench Lite, each an issue of Django with
+  source files of the repository and the instruction to write a patch, laid
+  out to ISL tokens. The requests of a group share their first cache% x ISL
+  tokens, files of the repository, and differ after them. The first run
+  downloads the text from Hugging Face, 16 MB.
+- Warmup: before the groups of an ISL, 4 requests of that length.
+- Cache: a group starts from a flushed cache. For a cache hit above 0, two
+  requests with the group's shared part come first, one after the other: the
+  first puts the shared part into the cache, the second leaves a KDA state at
+  its end, and the measured requests resume from that state.
+
+The warmup and the two requests ahead of a group are not measured. The run
+ends by printing `logs/perf/<time>/summary.csv`, one row per group; the
+benchmark's result and output of every run are in `bench/` next to it.
+
+Expected, at the branch heads of 2026-12-10, for the 16 groups measured so far
+(32K, and 64K/512):
+
+| ISL/OSL | Target cache | Actual cache | TTFT mean (s) | TTFT P90 (s) | TPOT mean (ms) | TPOT P90 (ms) | TPOT P99 (ms) | Output tok/s | Total tok/s |
+|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 32K/512 | 0% | 0.2% | 8.04 | 8.89 | 70.9 | 75.8 | 76.8 | 91.8 | 5981.3 |
+| 32K/512 | 30% | 30.0% | 5.32 | 6.34 | 57.7 | 60.3 | 60.6 | 116.8 | 7610.4 |
+| 32K/512 | 60% | 60.0% | 2.57 | 3.91 | 45.5 | 47.2 | 47.2 | 157.6 | 10270.3 |
+| 32K/512 | 90% | 89.8% | 1.51 | 2.83 | 31.0 | 32.7 | 32.8 | 233.9 | 15243.0 |
+| 32K/1K | 0% | 0.2% | 8.05 | 8.89 | 49.0 | 51.4 | 51.9 | 140.0 | 4630.9 |
+| 32K/1K | 30% | 30.0% | 5.33 | 6.36 | 42.4 | 43.7 | 43.8 | 167.4 | 5539.2 |
+| 32K/1K | 60% | 60.0% | 2.58 | 4.17 | 36.3 | 37.1 | 37.2 | 205.4 | 6795.5 |
+| 32K/1K | 90% | 89.8% | 1.32 | 2.83 | 29.2 | 29.9 | 30.0 | 261.6 | 8654.8 |
+| 32K/2K | 0% | 0.2% | 8.06 | 8.95 | 38.1 | 39.3 | 39.6 | 189.7 | 3232.9 |
+| 32K/2K | 30% | 30.0% | 5.44 | 6.34 | 34.7 | 35.5 | 35.8 | 213.3 | 3634.7 |
+| 32K/2K | 60% | 60.0% | 2.57 | 3.90 | 31.7 | 32.2 | 32.2 | 242.1 | 4125.4 |
+| 32K/2K | 90% | 89.8% | 1.48 | 2.82 | 28.1 | 28.5 | 28.6 | 277.0 | 4721.3 |
+| 64K/512 | 0% | 0.1% | 15.29 | 17.43 | 123.5 | 133.5 | 133.7 | 51.8 | 6690.2 |
+| 64K/512 | 30% | 30.0% | 9.51 | 11.98 | 97.1 | 102.3 | 102.4 | 68.7 | 8875.9 |
+| 64K/512 | 60% | 60.0% | 6.18 | 8.43 | 67.2 | 71.4 | 71.6 | 100.2 | 12942.6 |
+| 64K/512 | 90% | 89.9% | 2.04 | 4.30 | 36.9 | 38.7 | 38.7 | 194.1 | 25070.5 |
+
+TTFT is the time to the first chunk with text, reasoning included, and TPOT is
+(latency - TTFT) / (output tokens - 1), both taken at the client. The actual
+cache hit is cached / input tokens as the server reports them; in the 0%
+groups most requests still take their first 64 tokens, which all prompts have
+in common, from the cache. `summary.csv` has the same columns, with the two
+cache columns named `目标 cache` and `实际 cache`.
+
+The decode step takes 27 ms at 8 running requests, the median ITL of every
+group. TPOT is above it because the prefill chunks of the other requests run
+between a request's decode steps: fewer at a higher cache hit, and spread over
+more tokens at a longer output. Reference lines, not final: a TPOT mean of
+50 ms and a TPOT P90 of 70 ms.
+
+The benchmark's logs in `bench/` carry one
+`Calling super().encode with {'add_special_tokens': False}` warning per
+request, from the model's tokenizer; it does not change the results.
 
 ## 5. Speculative decoding
 

@@ -71,6 +71,12 @@ echo "server log: ${log_file}"
 # SGLang caps a larger --max-running-requests to that.
 # --mem-fraction-static 0.90 gives a KV cache of 1.2 M tokens, enough for 8 requests
 # of 128K input and 2K output tokens at once; measured, see the guide's memory budget.
+# --page-size 64 and --hybrid-cache-checkpoints-level 2 are what SGLang uses for this
+# model without the flags; they are spelled out because the prefix cache follows from
+# them. A cached prefix is a multiple of 64 tokens. Level 2 keeps a KDA state only where
+# a request ends and where a later request leaves the path of an earlier one, so a
+# prefix shared by several requests is reused from the third of them on; level 3 also
+# keeps one at every prefill chunk and decode tracking boundary.
 # shellcheck disable=SC2086
 sglang serve \
   --trust-remote-code \
@@ -78,12 +84,14 @@ sglang serve \
   --tp-size 8 \
   --mem-fraction-static 0.90 \
   --chunked-prefill-size 16384 \
+  --page-size 64 \
   --max-running-requests 50 \
   --cuda-graph-max-bs-decode 50 \
   --schedule-policy lpm \
   --prefill-decode-interval 16 \
   --max-mamba-cache-size 150 \
   --mamba-radix-cache-strategy extra_buffer_lazy \
+  --hybrid-cache-checkpoints-level 2 \
   --weight-loader-prefetch-checkpoints \
   --model-loader-extra-config '{"enable_multithread_load": true}' \
   --reasoning-parser kimi_k3 \
