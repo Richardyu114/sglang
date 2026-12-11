@@ -86,26 +86,6 @@ python3 -m pip install flydsl==0.5.5
 AITER `v0.1.31.post1` requires this version, so its install has already put it
 in place.
 
-### Install MoRI
-
-**Optional, only install it when using EP mode with MoRI all-to-all collective.**
-
-```bash
-python3 -m pip uninstall -y amd_mori
-cd /workspace
-git clone --recursive -b v1.2.5 https://github.com/ROCm/mori.git
-cd mori
-SYSDEPS="${ROCM_HOME}/lib/rocm_sysdeps"
-CMAKE_PREFIX_PATH="${SYSDEPS}" CPATH="${SYSDEPS}/include:${CPATH}" LIBRARY_PATH="${SYSDEPS}/lib:${LIBRARY_PATH}" pip install .
-python tools/verify_install.py
-```
-
-MoRI has no wheel for ROCm 10, so it is built from source with the commands of
-its [README](https://github.com/ROCm/mori/blob/v1.2.5/README.md#from-source).
-The three variables in front of `pip install .` are the search paths that
-`docker/rocm.Dockerfile` sets for the same build. The recursive clone takes
-about ten minutes, and the last command ends with `verify_install: OK`.
-
 ### Install EvalScope
 
 Install it for the accuracy tests.
@@ -128,19 +108,31 @@ benchmark in the serving environment.
 
 ```bash
 cd /workspace/sglang/evaluation/kimi-k3.1-pro
-python3 -m pip list | grep -E "^(sglang|sglang-kernel|amd-aiter|flydsl|pyhip|amd[-_]mori) "
+python3 -m pip list | grep -E "^(sglang|sglang-kernel|amd-aiter|flydsl|pyhip) "
 python3 -c "import sglang, aiter, flydsl, pyhip.contrib.flydsl.a8w4; print(sglang.__version__, flydsl.__version__)"
 ```
 
 Expected, at the branch heads of 2026-12-09: sglang
 `0.0.0.dev22860+gaa9aca0b6.d<install date>`, sglang-kernel 0.4.11, amd-aiter
-`0.1.1.dev4824+g3e84e1616`, flydsl 0.5.5, pyhip `1.0.1.dev449+g308233811`, and
-amd_mori 1.2.5 if MoRI was installed. The development versions end in the
-commit they were built from. The second command prints the sglang and FlyDSL
-versions, and fails if the pyhip package that AITER's backend imports is
-missing.
+`0.1.1.dev4824+g3e84e1616`, flydsl 0.5.5 and pyhip `1.0.1.dev449+g308233811`.
+The development versions end in the commit they were built from. The second
+command prints the sglang and FlyDSL versions, and fails if the pyhip package
+that AITER's backend imports is missing.
 
 ## 3. Serve the full model on 8 GPUs
+
+### Switch off NUMA balancing
+
+```bash
+cat /proc/sys/kernel/numa_balancing
+echo 0 > /proc/sys/kernel/numa_balancing
+```
+
+Run the second command when the first prints 1. AITER asks for it: while NUMA
+balancing is on, every start logs
+`[aiter] WARNING: NUMA balancing is enabled, which may cause errors`. It is a
+setting of the host kernel, which the container of section 1 can write because
+it runs with `--privileged`, and it is back at 1 after a reboot of the host.
 
 ### Launch server
 
@@ -424,8 +416,7 @@ The warmup and the two requests ahead of a group are not measured. The run
 ends by printing `logs/perf/<time>/summary.csv`, one row per group; the
 benchmark's result and output of every run are in `bench/` next to it.
 
-Expected, at the branch heads of 2026-12-10, for the 16 groups measured so far
-(32K, and 64K/512):
+> test with `numa_balancing=1`, will update it soon.
 
 | ISL/OSL | Target cache | Actual cache | TTFT mean (s) | TTFT P90 (s) | TPOT mean (ms) | TPOT P90 (ms) | TPOT P99 (ms) | Output tok/s | Total tok/s |
 |:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -445,6 +436,26 @@ Expected, at the branch heads of 2026-12-10, for the 16 groups measured so far
 | 64K/512 | 30% | 30.0% | 9.51 | 11.98 | 97.1 | 102.3 | 102.4 | 68.7 | 8875.9 |
 | 64K/512 | 60% | 60.0% | 6.18 | 8.43 | 67.2 | 71.4 | 71.6 | 100.2 | 12942.6 |
 | 64K/512 | 90% | 89.9% | 2.04 | 4.30 | 36.9 | 38.7 | 38.7 | 194.1 | 25070.5 |
+| 64K/1K | 0% | 0.1% | 15.28 | 17.53 | 75.3 | 79.9 | 80.2 | 88.0 | 5728.2 |
+| 64K/1K | 30% | 30.0% | 9.51 | 11.93 | 62.2 | 64.8 | 64.9 | 111.2 | 7239.0 |
+| 64K/1K | 60% | 60.0% | 6.18 | 8.44 | 47.3 | 49.4 | 49.5 | 149.2 | 9708.8 |
+| 64K/1K | 90% | 89.9% | 2.10 | 3.74 | 32.1 | 33.1 | 33.1 | 233.3 | 15185.4 |
+| 64K/2K | 0% | 0.1% | 15.13 | 16.78 | 51.3 | 53.4 | 53.7 | 135.6 | 4482.2 |
+| 64K/2K | 30% | 30.0% | 9.51 | 11.91 | 44.8 | 46.1 | 46.1 | 161.2 | 5325.7 |
+| 64K/2K | 60% | 60.0% | 6.19 | 8.47 | 37.3 | 38.5 | 38.5 | 197.5 | 6524.6 |
+| 64K/2K | 90% | 89.9% | 2.06 | 3.58 | 29.7 | 30.2 | 30.2 | 260.0 | 8591.4 |
+| 128K/512 | 0% | 0.0% | 81.75 | 80.95 | 145.5 | 150.6 | 150.8 | 25.7 | 6621.8 |
+| 128K/512 | 30% | 30.0% | 39.74 | 36.85 | 152.7 | 160.1 | 160.3 | 34.4 | 8849.9 |
+| 128K/512 | 60% | 60.0% | 14.37 | 16.63 | 118.7 | 126.5 | 129.0 | 54.2 | 13940.4 |
+| 128K/512 | 90% | 90.0% | 3.48 | 5.50 | 52.1 | 54.3 | 54.4 | 135.4 | 34808.8 |
+| 128K/1K | 0% | 0.0% | 30.66 | 34.04 | 133.8 | 142.2 | 142.9 | 48.5 | 6261.2 |
+| 128K/1K | 30% | 30.0% | 21.58 | 25.76 | 105.5 | 111.6 | 111.6 | 62.8 | 8105.2 |
+| 128K/1K | 60% | 60.0% | 14.50 | 16.62 | 73.0 | 76.6 | 77.3 | 91.2 | 11778.2 |
+| 128K/1K | 90% | 90.0% | 3.50 | 5.48 | 39.9 | 41.0 | 41.1 | 184.3 | 23788.0 |
+| 128K/2K | 0% | 0.0% | 30.98 | 35.54 | 81.0 | 85.5 | 86.0 | 82.7 | 5376.5 |
+| 128K/2K | 30% | 30.0% | 21.55 | 25.64 | 66.6 | 69.7 | 69.7 | 103.1 | 6704.5 |
+| 128K/2K | 60% | 60.0% | 14.28 | 15.83 | 50.5 | 52.2 | 52.4 | 138.5 | 9011.6 |
+| 128K/2K | 90% | 90.0% | 3.48 | 5.42 | 33.8 | 34.4 | 34.4 | 224.7 | 14617.9 |
 
 TTFT is the time to the first chunk with text, reasoning included, and TPOT is
 (latency - TTFT) / (output tokens - 1), both taken at the client. The actual
@@ -453,15 +464,41 @@ groups most requests still take their first 64 tokens, which all prompts have
 in common, from the cache. `summary.csv` has the same columns, with the two
 cache columns named `目标 cache` and `实际 cache`.
 
-The decode step takes 27 ms at 8 running requests, the median ITL of every
-group. TPOT is above it because the prefill chunks of the other requests run
-between a request's decode steps: fewer at a higher cache hit, and spread over
-more tokens at a longer output. Reference lines, not final: a TPOT mean of
-50 ms and a TPOT P90 of 70 ms.
+A fresh install still compiles a few Triton kernels at their first use after
+the server is up, and logs each as
+`Triton kernel '<name>' took <n> s to compile after serving started`. In the
+128K run they fell into the warmup and into the two requests ahead of the
+first group with a cache hit, except one: at 128K/2K with 0% cache the first
+prefill batch of 25 tokens stalled the server for 5 s of the group's 1586 s.
+The row includes it.
+
+The decode step takes 27 to 28 ms at 8 running requests, the median ITL of
+every group but one. TPOT is above it because the prefill chunks of the other
+requests run between a request's decode steps: fewer at a higher cache hit,
+and spread over more tokens at a longer output. At 128K/512 with 0% cache the
+prefill is the bottleneck: with `--prefill-decode-interval 16` the 512 tokens
+of a request last 32 prefill chunks, the prefill of four 128K prompts. Four of
+the 8 requests decode, at a median ITL of 24 ms, while one is in prefill and
+three wait in the queue, and TTFT includes the wait. Reference lines, not
+final: a TPOT mean of 50 ms and a TPOT P90 of 70 ms.
 
 The benchmark's logs in `bench/` carry one
 `Calling super().encode with {'add_special_tokens': False}` warning per
 request, from the model's tokenizer; it does not change the results.
+
+### Profiler traces
+
+```bash
+./run_profile.sh
+```
+
+The script runs the same benchmark with `--profile`: 4 warmup requests, a
+cache flush, then 4 profiled requests of 32K input and 16 output tokens at
+concurrency 2, on prompts of the performance test without a shared part.
+`ISL`, `OSL`, `REQUESTS`, `CONCURRENCY` and `WARMUP` change the load, and
+further arguments go to the benchmark. The server writes one trace per TP
+rank to `logs/profile/<time>/traces/`, about 110 MB each at the defaults; open
+one in <https://ui.perfetto.dev>.
 
 ## 5. Speculative decoding
 
@@ -521,6 +558,5 @@ MI355X, to pass through `EXTRA_ARGS`:
   config for, so look for a `no tuned FlyDSL config` line above it.
   `v0.1.31.post1` has tuned configs for TP8 and TP6, and none for other TP
   sizes.
-- AITER warns at startup when NUMA balancing is on
-  (`cat /proc/sys/kernel/numa_balancing`). The runs behind this guide had it
-  on.
+- `[aiter] WARNING: NUMA balancing is enabled, which may cause errors` at
+  startup: NUMA balancing is on. Switch it off before the launch, section 3.

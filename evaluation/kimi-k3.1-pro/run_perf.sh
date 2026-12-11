@@ -63,11 +63,21 @@ bench() {
   shift 5
   rm -f "$result" # the benchmark appends to it
   # --sharegpt-output-len is the output length of every request, whatever the dataset.
-  if ! python3 -u -m sglang.benchmark.serving --backend sglang-oai-chat --base-url "$BASE_URL" \
-    --tokenizer "$MODEL_PATH" --dataset-name openai --dataset-path "$OUT/prompts/$prompts.jsonl" \
-    --num-prompts "$requests" --max-concurrency "$concurrency" --sharegpt-output-len "$osl" \
-    --extra-request-body "$REQUEST_BODY" --warmup-requests 0 --cache-report --disable-tqdm \
-    --output-file "$result" "$@" > "$output" 2>&1; then
+  if ! python3 -u -m sglang.benchmark.serving \
+    --backend sglang-oai-chat \
+    --base-url "$BASE_URL" \
+    --tokenizer "$MODEL_PATH" \
+    --dataset-name openai \
+    --dataset-path "$OUT/prompts/$prompts.jsonl" \
+    --num-prompts "$requests" \
+    --max-concurrency "$concurrency" \
+    --sharegpt-output-len "$osl" \
+    --extra-request-body "$REQUEST_BODY" \
+    --warmup-requests 0 \
+    --cache-report \
+    --disable-tqdm \
+    --output-file "$result" \
+    "$@" > "$output" 2>&1; then
     tail -n 1 "$output" >&2 # the error that stopped it
   elif grep -qs "\"completed\": $requests," "$result"; then
     return # the benchmark also exits with 0 when requests failed, hence the count
@@ -80,8 +90,13 @@ bench() {
 mkdir -p "$OUT/bench"
 log "laying out the prompts of this run"
 # shellcheck disable=SC2086
-python3 prepare_dataset.py --model-path "$MODEL_PATH" --isl $ISL_LIST --cache $CACHE_LIST \
-  --requests "$REQUESTS" --warmup "$WARMUP" --out "$OUT/prompts"
+python3 prepare_dataset.py \
+  --model-path "$MODEL_PATH" \
+  --isl $ISL_LIST \
+  --cache $CACHE_LIST \
+  --requests "$REQUESTS" \
+  --warmup "$WARMUP" \
+  --out "$OUT/prompts"
 
 for isl in $ISL_LIST; do
   # Warmup, once per ISL: an empty cache, then WARMUP requests of that length.
