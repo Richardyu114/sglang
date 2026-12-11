@@ -26,10 +26,12 @@ from sglang.srt.layers.layer_boundary.layout import SumGroup
 from sglang.srt.layers.layer_boundary.residual import LayerResidualOps
 from sglang.srt.layers.layer_boundary.residual.add_norm import PLAIN_ADD
 from sglang.srt.runtime_context import get_parallel
-from sglang.srt.utils import is_gfx95_supported
+from sglang.srt.utils import is_gfx95_supported, is_gfx942_supported
 
 _is_gfx95 = is_gfx95_supported()
-if _is_gfx95:
+# gfx942 takes K3's row-sharded FFN read; the row-sharded stream is gfx950's.
+_reads_ffn_row_shards = _is_gfx95 or is_gfx942_supported()
+if _reads_ffn_row_shards:
     from sglang.srt.layers.layer_boundary.residual import attn_bank_hip
 
 
@@ -107,7 +109,7 @@ class AttnBankState:
     # The bank stays on each rank's attention-TP slice across layers;
     # otherwise every rank writes every row and the attention reads them all.
     reads_slices: bool = False
-    # K3's row-sharded FFN read on gfx950, or None.
+    # K3's row-sharded FFN read on gfx950 / gfx942, or None.
     ffn_row_shard: Optional["attn_bank_hip.RowShardRead"] = None
 
     def _aggregate(
@@ -285,7 +287,7 @@ class _FfnReadout(_BankReadout):
     @property
     def completing_fusions(self) -> Tuple[ReadoutFusion, ...]:
         state = self.state
-        if _is_gfx95 and state.ffn_row_shard is not None:
+        if _reads_ffn_row_shards and state.ffn_row_shard is not None:
             return (attn_bank_hip.row_sharded_ffn_read(state), *state.ffn_input_fusions)
         if not state.fuses_slice_collectives:
             return state.ffn_input_fusions

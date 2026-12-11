@@ -10,12 +10,13 @@
 
 | 仓库 | 版本 | 改动 |
 |:---|:---|:---|
-| [sglang](https://github.com/Richardyu114/sglang) | 分支 `kimi-k31-pro-gfx942`，基于 `v1.0.0` | `mxfp4.py`：gfx942 kernel 读取的专家权重布局、MI325X 上的 W4A8 专家；W4A8 的权重布局由 AITER 的 `shuffle_moe_a8w4_gfx942` 给出，SGLang 里没有 pyhip。`dsa_indexer.py`、`dsa_indexer_hip.py`：prefill 的 DSA indexer 打分改用 AITER 的 FlyDSL kernel（5.1 节）。`kimi_k3.py`：长 prefill 的 latent 上投影按列拆分到各个 rank（第 7 节）。`kimi_k3_amd/kimi_k31_bf16_tuned_gemm.csv`：decode batch 大小下五个 BF16 GEMM 在 MI325X 上的 kernel 行；`kimi_k3_amd/env_defaults.py`、`arg_groups/model_hook.py`：在 gfx942 上也把这张表交给 AITER（第 6 节）。以及本目录 |
+| [sglang](https://github.com/Richardyu114/sglang) | 分支 `kimi-k31-pro-gfx942`，基于 `v1.0.0` | `mxfp4.py`：gfx942 kernel 读取的专家权重布局、MI325X 上的 W4A8 专家；W4A8 的权重布局由 AITER 的 `shuffle_moe_a8w4_gfx942` 给出，SGLang 里没有 pyhip。`dsa_indexer.py`、`dsa_indexer_hip.py`：prefill 的 DSA indexer 打分改用 AITER 的 FlyDSL kernel（5.1 节）；打分和 top-k 按行拆分到各个 rank，`distributed/bootstrap_rocm.py` 是它需要的显存预留（5.5 节）。`kimi_k3.py`、`kimi_k3_amd/moe.py`、`layer_boundary/residual/attn_bank.py`：长 prefill 的 latent 上投影拆分到各个 rank，2048 到 4095 个 token 的调用按列，4096 个及以上按行（第 7 节）。`kimi_k3_amd/kimi_k31_bf16_tuned_gemm.csv`：decode batch 大小下五个 BF16 GEMM 在 MI325X 上的 kernel 行；`kimi_k3_amd/env_defaults.py`、`arg_groups/model_hook.py`：在 gfx942 上也把这张表交给 AITER（第 6 节）。以及本目录 |
 | [aiter](https://github.com/Richardyu114/aiter) | 分支 `kimi-k31-pro-gfx942`，基于 `v0.1.31.post1` | 把 pyhip 接成 gfx942 上 W4A8 专家的第二个 kernel 后端：安装依赖、加载时的权重布局入口、`fused_moe` 里的分发（3.3 节） |
 | [pyhip](https://github.com/Richardyu114/pyhip) | 分支 `kimi-k31-pro-gfx942`，基于 `tingqli/pyhip` `xiaomi-355-opt` 的 `05142fb` | 它的 `a8w4` MoE kernel 支持本模型的分片宽度（3.3 节）。由 AITER 作为依赖安装，和 FlyDSL 一样 |
 
-下面所有数字都是 2026-12-07 和 2026-12-08 在一台空闲节点的一张 MI325X 上测的，
-环境是 ROCm 10.0.0、torch 2.11.0+rocm10.0.0 和 FlyDSL 0.5.5。
+下面的 kernel 数字都是 2026-12-07 到 2026-12-10 在一台空闲节点的一张 MI325X 上测的，
+环境是 ROCm 10.0.0、torch 2.11.0+rocm10.0.0 和 FlyDSL 0.5.5。写明来自裁剪 server 的
+数字是下表第三行那个 server 的读数。
 
 这些数字是什么、不是什么：
 
@@ -23,8 +24,8 @@
 |:---|:---|
 | 单卡上、一个 TP8 rank 形状下的 kernel | 已测量；第 3 到 8 节 |
 | 单卡上 SGLang 的路由专家层，每种专家模式 | 已检查；3.7 节 |
-| SGLang 的改动在运行中的 server 里 | 每项改动都在一个裁剪过的 server 里跑过：只保留模型的前 12 层，只用一部分 GPU。它能启动并生成（`smoke_test.py`），并通过 `check_logprobs.py` 和 `check_prefill_decode.py`。这个 server 不是实际部署：它的一个 rank 持有每个被拆分维度的八分之一以上，所以它覆盖的是 SGLang 的代码路径，而不是 TP8 rank 形状下的 kernel（第 6 节的五个 GEMM 形状它只有三个）。本文没有用它的任何计时 |
-| 8 卡上的完整模型 | 还没跑：本文没有任何一项是 serving 层面的测量 |
+| SGLang 的改动在运行中的 server 里 | 每项改动都在一个裁剪过的 server 里跑过：只保留模型的前 12 层（5.5 节和 7.2 节是前 48 层），只用一部分 GPU。它能启动并生成（`smoke_test.py`），并通过 `check_logprobs.py` 和 `check_prefill_decode.py`。这个 server 不是实际部署：它的一个 rank 持有每个被拆分维度的八分之一以上，所以它覆盖的是 SGLang 的代码路径，而不是 TP8 rank 形状下的 kernel（第 6 节的五个 GEMM 形状它只有三个）。本文用到它的读数只有两处，都写明了：5.5 节的显存，和 7.2 节两种尾段的对照（TTFT 的相对差，以及一份 trace 里 collective 的耗时）。7.2 节另有一组在它用的那几张 GPU 之间、server 之外测的 all-gather 计时 |
+| 8 卡上的完整模型 | 跑过，结果在评测指南里：加载和显存、多模态检查、GPQA-Diamond，以及性能测试的全部 36 组。本文没有任何一项是 serving 层面的测量 |
 
 本文用到的脚本在本目录的 `utils/` 下，每个文件的开头写了用法。命令都从本目录
 运行：
@@ -37,11 +38,14 @@
 | `bench_mqa_logits.py` | 5.1 节：indexer 打分的两个 kernel |
 | `bench_gemm_cold.py` | 第 6 节：冷权重上的 BF16 GEMM 计时 |
 | `check_gemm_graph.py` | 第 6 节：BF16 GEMM 的 kernel 行在 CUDA graph 重放下的检查 |
-| `bench_colsplit_tail.py` | 第 7 节：latent 上投影的两种尾段 |
+| `bench_colsplit_tail.py` | 7.1 节：latent 上投影不拆和按列拆分的尾段 |
+| `bench_rowshard_tail.py` | 7.2 节：按行分片的读取和尾段，对照按列拆分 |
 | `bench_prefill_chunk.py` | 8.1 节：一个 prefill chunk 的 BF16 GEMM 和 KDA |
 | `smoke_test.py`、`check_prefill_decode.py`、`check_logprobs.py` | 对运行中的 server 的检查，上表里的裁剪 server 用的就是它们 |
 
-3.3 节的入口开销、3.5 和 3.6 节、5.2 到 5.4 节和 6.3 节的测量脚本不在仓库里。
+3.3 节的入口开销、3.5 和 3.6 节、5.2 到 5.4 节和 6.3 节的测量脚本不在仓库里；
+5.5 节和 7.2 节在裁剪 server 上开关两条路径用的 hook 和发请求的脚本也不在，
+7.2 节经 SGLang 给两种 all-gather 计时的脚本同样不在。
 第 6 节的 tuner 是 AITER 自己的 `csrc/gemm_a16w16/gemm_a16w16_tune.py`。
 
 ## 1. 模型和 TP8 rank 的形状
@@ -105,8 +109,10 @@ MLP。它的输入投影输出 gate 和 up 两半，一个 rank 持有两半各�
 通道里本 rank 的 768 个，8 个 rank 的部分和相加之后才是两个共享专家的完整输出。
 router 和 latent 下投影的行在每个 rank 上都是完整的。
 
-从每次调用 2048 个 token 起，最后三行变成两次 all-reduce、中间夹着上投影，
-每个 rank 只算上投影八分之一的列（第 7 节，那里有两种流程的图）。
+这张表是每次调用少于 2048 个 token 时的流程。2048 到 4095 个 token 的调用，最后
+三行变成两次 all-reduce、中间夹着上投影，每个 rank 只算上投影八分之一的列。4096 个
+token 及以上的调用，“输入”那一行和最后三行只在本 rank 八分之一的行上算，all-reduce
+换成 reduce-scatter 和 all-gather。两者都在第 7 节，那里有各种流程的图。
 
 ### 哪些被量化
 
@@ -630,6 +636,18 @@ SGLang 根据权重加载完之后空闲的显存来确定 KV cache 的大小，
   AITER 的 W4A8 和 W4A16 相同。
 - pyhip 的重排在 92 层上每个 rank 大约要 3 秒。第一层的 0.55 s 是它的 kernel 的
   一次性加载。
+- 逐层的 `empty_cache()` 在 `amd-smi` 上看得见。读完 checkpoint 到 `Load weight end`
+  之间的几秒里，它报的已用显存会在 200 GiB 和 250 GiB 之间来回两三次。那是驱动的
+  计数：torch 还回去的块，驱动要过一两秒才回收，还得快就堆起来；堆到接近整张卡时，
+  新的申请要等驱动回收，但不会失败。
+  - 在裁剪过的 server 上（每张 GPU 的权重同样是 195 GiB），这几秒里按 50 ms 采样，
+    HIP 运行时自己的计数（`torch.cuda.mem_get_info`）不超过 209 GiB，torch 持有的
+    不超过 205 GiB；设不设 5.5 节的显存预留，`amd-smi` 上的峰值都在 245 到 253 GiB。
+  - 单卡上能复现：占住 190 GiB，再反复申请、还回一块 6 GiB。HIP 的计数停在 191 到
+    197 GiB，驱动的计数涨到 250 GiB，之后每次申请从约 1 ms 变成约 0.2 s；停下
+    2 秒后驱动的计数回到 190 GiB。
+  - 所以 5.5 节和 7.2 节里用 `amd-smi` 采样得到的空闲显存是下限：它把已经还回、
+    尚未回收的块也算作已用。
 
 ### 3.7 检查
 
@@ -839,13 +857,9 @@ decode 的打分没有动，仍然是第 2 节表里的 Triton kernel。
   输入每层 18 ms，24 层合计 0.43 s。它没有改动。
 - 用了 FlyDSL kernel 之后，这样一个请求的打分和 top-k 每个 rank 大约要 2.2 s，
   分别是 1.77 s 和 0.43 s，而原先大约要 17 s。
-- indexer 没有在 TP rank 之间拆分：每个 rank 都算每一个得分和每一个 top-k，
-  同一个结果算八遍。SGLang 可以把一个 prefill 的行分给各个 rank 各一份，
-  连续并按上下文长度均衡，再把 top-k 汇集起来（`tp_split_min_rows`）。它在 CUDA
-  和 gfx950 上是这么做的；`_indexer_tp_split` 在 gfx942 上把它关着。
-  在 TP8 下一个 rank 只需算八分之一的得分，上面的 2.2 s 里最多可以少 1.9 s，
-  代价是每个 token 每层 8 KB 的汇集。这一点没有在 8 个 rank 上测过，
-  所以保持关闭，它也是实际部署上第一件要试的事（第 8 节）。
+- 这 2.2 s 是一个 rank 把一次调用的全部行都算一遍的耗时：indexer 的权重和 key
+  在每个 rank 上都是完整的，8 个 rank 把同一个结果算了八遍。分支把 prefill 的打分
+  和 top-k 按行拆分到各个 rank，一个 rank 只算八分之一的得分，见 5.5 节。
 
 ### 5.3 Prefill 的稀疏注意力：保留 SGLang 的 Triton kernel
 
@@ -911,6 +925,239 @@ index 处理，GPU 微秒数，每个值是五次计时的中位数：
 这个取舍应该在手头有完整模型的精度评测时再做。切换需要的东西不多：
 `DSABackend._forward_triton_decode` 里的一个 gfx942 分支，它把 query 的
 两部分拼接起来，把 index 表展平，并传入单位 `kv_scale`。
+
+### 5.5 Prefill 的 indexer 按行拆分到各个 rank
+
+indexer 的权重和它读的 key 在每个 rank 上都是完整的（第 1 节）。不拆分时，8 个
+rank 各自把一次 prefill 调用的每一个得分和每一个 top-k 都算一遍，得到 8 份相同的
+结果。SGLang 可以把这次调用的行分给各个 rank，一行是一个新 token：每个 rank 只为
+自己那一段行打分、取 top-k，再把各段的 top-k 汇集成完整的表。分支让 gfx942 也这么
+做。
+
+**上游的做法。** 它是 `dsa_indexer.py` 里的 `_indexer_tp_split`：
+
+- 来自 [sgl-project/sglang#48414](https://github.com/sgl-project/sglang/pull/48414)
+  （提交 `6321f714dd`），在 CUDA 上启用，NVIDIA 走的就是它。gfx950 是
+  [sgl-project/sglang#51000](https://github.com/sgl-project/sglang/pull/51000)
+  （提交 `ea93e2fcd0`）加进平台条件的，同一个 PR 还带来了 gfx950 自己的汇集方式和
+  下面的显存预留。gfx942 不在条件里。
+- 只有设了 `tp_split_min_rows` 的模型才拆，现在只有本模型：`kimi_k3.py` 在 gfx950
+  上设 64，其他平台设 1024。一次调用的新 token 数不少于它才拆，所以 decode 不拆。
+- 行按工作量分，不按行数分。一行的代价和它的上下文长度成正比，
+  `_indexer_tp_split_bounds` 把行切成连续的 8 段，使每段的上下文长度之和相同。
+  靠前的行上下文短，所以 rank 0 分到的行最多。分界只在 CPU 上算，输入在各 rank 上
+  相同，所以各 rank 算出的分界相同。
+- 每个 rank 得到自己那段行的 top-k，`[行数, 2048]` 的 int32。一次 all-gather 把 8 段
+  按 rank 的顺序接起来，也就是按行的顺序；之后每个 rank 都有全部行的 top-k，后面的
+  稀疏注意力不变。
+
+<details>
+<summary>流程图：一次 prefill 调用里 indexer 的打分和 top-k，按行拆分到 8 个 rank</summary>
+
+图里的名字：`T` 是这次调用的新 token 数，也就是行数；`C` 是上下文长度，也就是每行
+要打分的位置数；`rows_r` 是 rank `r` 分到的行数，8 个 `rows_r` 加起来是 `T`。
+
+```text
+        prefill call: T new tokens (rows), C cached positions (columns)
+                                   |
+     row bounds 0 = b_0 < b_1 < ... < b_8 = T, equal sums of context length
+        (_indexer_tp_split_bounds: host only, the same on every rank)
+                                   |
+        +---------------+----------+----------+---------------+
+        |               |                     |               |
+     rank 0          rank 1       ...      rank 6          rank 7
+ rows b_0..b_1   rows b_1..b_2         rows b_6..b_7   rows b_7..b_8
+        |               |                     |               |
+    scores [rows_r, C] FP32        (flydsl_fp8_mqa_logits, section 5.1)
+        |               |                     |               |
+    top-k  [rows_r, 2048] int32         (coop_topk_kernel, section 5.2)
+        |               |                     |               |
+        +---------------+----------+----------+---------------+
+                                   |
+       all-gather, rank order = row order (RCCL all_gatherv on gfx942)
+                                   |
+           top-k [T, 2048] int32, complete and equal on every rank
+                                   |
+               sparse attention (section 5.3), unchanged
+```
+
+</details>
+
+**在 gfx942 上打开它，改了三处。**
+
+| 改动 | 文件 | 作用 |
+|:---|:---|:---|
+| `_indexer_tp_split` 的平台条件加上 gfx942 | `dsa_indexer.py` | 行拆分在 gfx942 上生效。汇集走 CUDA 那条分支：RCCL 的 `all_gatherv`，各 rank 送出的行数可以不同 |
+| `reserve_runtime_memory` 的平台条件加上 gfx942 | `distributed/bootstrap_rocm.py` | `SGLANG_ROCM_RUNTIME_RESERVE_GB` 在 gfx942 上起作用。原先在 gfx942 上设了它也被忽略 |
+| `export SGLANG_ROCM_RUNTIME_RESERVE_GB=10` | `launch_tp8_server.sh` | 每张 GPU 有 10 GiB 是 torch 不能占的。没有它，行拆分在并发的长 prompt 下会让 server 退出，原因见下 |
+
+三处要一起用。只改第一处，server 能启动，单个请求也能跑，但并发的长 prompt 会让它
+退出。启动之后，每个 rank 在第一次拆分时记一行日志：
+`DSA indexer: prefill logits/top-k rows split across attn-TP (tp=8) for extends of at least 1024 rows`。
+
+gfx950 的做法里没有照搬的三点：
+
+- **汇集。** gfx950 走 AITER 的 all-gather（`dsa_indexer_hip.tp_split_gather_topk`，
+  每个 rank 一个等宽的 slot）。gfx942 走的是 CUDA 那条分支，这样只需放开一个条件。
+  两种汇集在裁剪过的 server 上都跑过，得到的 top-k 相同；8 个 rank 上哪一种快没有
+  测过。
+- **最少行数。** gfx950 是 64，gfx942 和 CUDA 一样是 1024，没有在 MI325X 上重新
+  标定。目标 benchmark 的每个请求，没有命中 cache 的部分至少是 3200 个 token。
+- **capture mode 的豁免。** gfx950 的 prefill 可以在 breakable graph 的重放里跑，
+  那时 capture mode 还开着，所以它有一条豁免；gfx942 的 prefill 是 eager 的，用不到。
+
+**为什么要显存预留。** 行拆分并没有多用显存。它改变的是 indexer 每次向 torch 要
+的显存块的大小，而 torch 用过的块留在自己手里，不还给驱动。
+
+一张 GPU 有 255.98 GiB。下面是裁剪过的 server 在 prefill 时的读数，用的是启动脚本
+自己的参数：
+
+| 谁占着 | 大小 | 说明 |
+|:---|:---|:---|
+| torch 正在用的 | 227.0 GiB，启动后基本不变 | 权重和各个 pool；总量由 `--mem-fraction-static 0.90` 决定，每 0.01 是 2.5 GiB |
+| torch 的缓存 | 会变 | 临时张量释放之后，torch 把这块显存留着下次用。在驱动看来它仍然被占着 |
+| torch 之外 | 约 6.5 GiB | RCCL 的 buffer 和 ROCm 运行时自己的分配 |
+| 空闲 | 启动后约 18 GiB | |
+
+torch 的缓存按三条规则工作：
+
+- 要一块显存时，先在缓存里找一块不小于需求的，找到就用。
+- 找不到就向驱动新申请。缓存里的小块不能拼成大块。
+- 缓存只在三种情况下还给驱动：有人调 `empty_cache()`（`/flush_cache` 会调）；torch
+  自己向驱动申请失败，这时它清空缓存再试一次；或者设了显存上限并超过了回收线，
+  见下面的预留。
+
+indexer 的一次调用先后要两块同样大的显存：得分矩阵 `[行数, 上下文长度]` 是一块，
+每个得分 4 字节；top-k 那一步里面又要同样大的一块。
+
+- **不拆分**：一个 rank 算全部 16384 行。上下文到 32K 之后，一块会超过 ROCm 上
+  2 GiB 的上限（`mqa_logits_utils.py` 里的 `MQA_LOGITS_MAX_BYTES_ROCM`），SGLang 就
+  按 2 GiB 一段地算。每一段都是 2.00 GiB，第一次申请之后都能从缓存里拿到。不带
+  预留时 torch 持有的显存停在 236.7 GiB，空闲 12.8 GiB。
+- **拆分**：一个 rank 只算自己那段行，一块不到 2 GiB，不分段。上下文一个 chunk 比
+  一个 chunk 长，所以每个 chunk 要的块都比上一个大一点，缓存里的旧块都嫌小：每个
+  chunk 新申请两块，旧的不还。
+
+用数字走一遍：8 个没有 cache 命中的 128K prompt 同时发给裁剪过的 server，不带预留，
+rank 0 的读数，单位 GiB。rank 0 的行最多，块最大，最先出事。这个 server 的一个 rank
+分到的行比 TP8 的一个 rank 多，所以它的块比 TP8 的大。
+
+| 时刻 | 上下文 | indexer 要的一块 | torch 持有 | 设备空闲 |
+|:---|---:|---:|---:|---:|
+| 第 1 个请求，第 1 个 chunk | 16384 | 0.50 | 232.15 | 17.32 |
+| 第 2 个 chunk | 32768 | 0.65 | 233.45 | 16.02 |
+| 第 3 个 chunk | 49152 | 0.87 | 235.20 | 14.28 |
+| 第 4 个 chunk | 65536 | 1.11 | 237.43 | 12.04 |
+| 第 5 个 chunk | 81920 | 1.36 | 240.15 | 9.32 |
+| 第 6 个 chunk | 98304 | 1.61 | 243.37 | 6.11 |
+| 第 7 个 chunk | 114688 | 1.85 | 247.08 | 2.40 |
+| 第 2 个请求，前 6 个 chunk | 19456 到 101376 | 0.51 到 1.65 | 247.08 | 2.40 |
+| 第 2 个请求，第 7 个 chunk，得分矩阵 | 117760 | 1.90 | 248.98 | 0.49 |
+| 同一次调用，top-k | 117760 | 1.90 | 250.88 | 0.00 |
+
+- 第 1 个请求让 torch 多拿了 15 GiB，全是用过一次、后来嫌小、没有还的块。
+- 第 2 个请求的前 6 个 chunk 不用新申请：128000 不是 16384 的整数倍，它的 chunk
+  边界比前一个请求错开 3072 个 token，每一块只比上一个请求的同一块大一点，缓存里
+  总有一块更大的。到第 7 个 chunk，它要的 1.90 GiB 比缓存里最大的 1.85 GiB 还大，
+  只能新申请两块。
+- 最后一行时，torch 真正在用的只有 227.1 GiB，手里却有 250.9 GiB，设备没有空闲。
+- 下一步是汇集。ROCm 运行时（HSA）在启动 RCCL 的 kernel 之前，要给它的队列分配
+  一块 scratch，这块显存由运行时直接向驱动要，不经过 torch。它拿不到，日志里是
+  `HSA_STATUS_ERROR_OUT_OF_RESOURCES`，带着 `Available Free mem : 0 MB`，随后是
+  `CUDA error: too many resources requested for launch`，server 退出。
+- torch 没有自己清缓存，因为它只在自己申请失败时才清，而它的两次申请都成功了。
+- `--mem-fraction-static` 是 0.85 时 torch 在用的少 12.5 GiB，同样的过程走得更远：
+  三次复现都停在第 5 个请求的同一次调用上，那时 torch 同样持有 250.9 GiB。
+
+**预留做了什么。** `SGLANG_ROCM_RUNTIME_RESERVE_GB=N` 让每个 TP worker 在启动时
+调一次 `torch.cuda.set_per_process_memory_fraction(1 - N GiB / 整卡)`：torch 在这张
+GPU 上持有的显存，在用的加缓存的，不能超过整卡减去 N GiB。它自己不占显存。默认值
+是 0，即不设上限。N 取 10 时上限是 245.98 GiB，它带来两件事：
+
+- 最后 10 GiB torch 碰不到，留给 torch 之外的分配。torch 要新块而总量会超过上限
+  时，先清自己的缓存再申请。
+- 启动脚本里原有的 `PYTORCH_HIP_ALLOC_CONF=garbage_collection_threshold:0.95` 开始
+  起作用。0.95 是乘在这个上限上的，回收线是 233.7 GiB：torch 要新块、而它持有的
+  已经超过回收线时，先把缓存里最久没用的块还给驱动。没有上限就没有回收线
+  （PyTorch 2.11 只在设了小于 1 的比例时才做这种回收），所以原先这一行在 gfx942
+  上什么也不做。
+
+同样的 8 个 128K prompt，带着预留：torch 持有的显存最多 235.5 GiB，设备空闲最少
+14.1 GiB，server 没有退出。拆分和不拆分交替各跑两轮都是这样；再加三轮中间不清
+缓存的混合长度（8 个 32K 到 128K 的 prompt，共 694K 个 token），空闲最少
+13.5 GiB。这些数和上表一样，是在每次 indexer 调用前后读的 HIP 运行时的计数。同一
+过程里每 0.5 秒读一次驱动的计数（`amd-smi` 报的那个数，见 3.6 节），空闲最低到过
+10.6 GiB：驱动把 torch 已经还回、它尚未回收的块也算作已用，给出的是下限。
+
+- **N 为什么是 10。** torch 之外已经占了约 6.5 GiB，N 比它大，上限才落在 torch
+  够得着的地方。上游的 cookbook 在 gfx950 上用过 6 和 10；MI325X 上只测过 10。
+  TP8 上 torch 之外占得更多：评测指南里加载权重之前可用的是 248.5 GB，裁剪过的
+  server 上是 250.5 GB，差 2 GiB。按这个差，TP8 上 torch 之外约 8.5 GiB，仍然
+  小于 10，但只小 1.5 GiB：torch 持有到上限时，设备就只剩这么多。平时它停在回收线
+  附近，离上限约 10 GiB。这是推算，带预留的 TP8 没有跑过。
+- **Pool 的大小不变。** KV cache 和 state pool 按启动时设备的空闲显存和
+  `--mem-fraction-static` 来算，不看 torch 的上限。带不带预留，启动日志里 pool 的
+  大小相同。
+- **上限是硬的。** torch 真正在用的显存超过 245.98 GiB 时，它报 OOM，不会去用最后
+  10 GiB。裁剪过的 server 上，在用的峰值是 231.2 GiB，离上限 14.8 GiB。
+  `--mem-fraction-static` 每调高 0.01，在用的多 2.5 GiB，这个余量少 2.5 GiB。
+- **不拆分的调用也过了回收线，耗时不变。** 不带预留时它们持有的显存停在
+  236.7 GiB；带着预留，超过 233.7 GiB 之后缓存里的旧块被还回去，最多到
+  235.3 GiB。8 个 128K 的 prompt 到最后一个出第一个 token，带预留是 130.5 和
+  131.2 s，不带是 131.9 s。
+- **不经过启动脚本启动的 gfx942 server 没有预留**，默认值是 0，上面的故障仍然会
+  发生。
+- **行拆分和预留没有在 TP8 下跑过。** 评测指南里 TP8 的显存读数来自没有这两项的
+  代码：8 个 128K 输入、2K 输出的请求同时在跑，峰值时 `rocm-smi` 空闲 10.2 GB。
+  按同样的分界规则算，TP8 下一个没有 cache 命中的 128K 请求里，rank 0 的块是 0.35
+  到 0.94 GiB，最大可以到 1.06 GiB，大约是上表的一半，从第 3 个 chunk 起同样是
+  一个比一个大：第 1 个请求留下约 7.6 GiB 用过的块，之后的 5 个请求各再加约
+  2 GiB，合计约 18 GiB，而不拆分时留下的是约 5 GiB。多出来的 13 GiB 比那
+  10.2 GB 的空闲多，所以不带预留时 TP8 上同样会把设备占满。这是推算，没有跑过。
+
+**收益。** 按 5.1 和 5.2 的速率，打分每个得分 0.009 ns，top-k 每个得分 0.0022 ns，
+目标 benchmark 的每个请求在一个 rank 上的 24 个 DSA 层的打分和 top-k：
+
+| 输入 token 数 | Cache 命中 | 不拆分，s | 拆分到 8 个 rank，s | 省，s |
+|---:|---:|---:|---:|---:|
+| 32000 | 0% | 0.14 | 0.02 | 0.12 |
+| 32000 | 30% | 0.13 | 0.02 | 0.11 |
+| 32000 | 60% | 0.09 | 0.01 | 0.08 |
+| 32000 | 90% | 0.03 | 0.00 | 0.02 |
+| 64000 | 0% | 0.55 | 0.07 | 0.48 |
+| 64000 | 30% | 0.50 | 0.06 | 0.44 |
+| 64000 | 60% | 0.35 | 0.04 | 0.31 |
+| 64000 | 90% | 0.10 | 0.01 | 0.09 |
+| 128000 | 0% | 2.20 | 0.28 | 1.93 |
+| 128000 | 30% | 2.00 | 0.25 | 1.75 |
+| 128000 | 60% | 1.41 | 0.18 | 1.23 |
+| 128000 | 90% | 0.42 | 0.05 | 0.37 |
+
+- 这是按得分数折算的，不是在 8 个 rank 上测的。依据有两条：两个 kernel 的耗时都和
+  得分数成正比，5.1 的表里 2048 x 131072 是 2349 us，8192 x 131072 是 9471 us；而
+  分界让每个 rank 的得分数相同，都是八分之一。
+- 多出来的是汇集。每个 DSA 层每次调用一次，每个 token 8 KB，一个 16384 个 token 的
+  chunk 是 134 MB，一个没有 cache 命中的 128K 请求的 24 层合计 25 GB。它在 8 个
+  rank 上要多久没有测过，上表的“省”里没有扣掉它。
+- indexer 的其余部分没有拆：query 投影（8.1 的表里的 `[4096, 1536]`）和 key 的
+  写入，每个 rank 仍然在全部行上算。
+
+**检查。** 在开头那张表里的裁剪 server 上，保留模型的前 48 层，其中 12 层是 DSA，
+用的是分支的代码和启动脚本设的环境变量。行拆分靠一个只在测试进程里生效的 hook
+来回开关，hook 不在仓库里。下面几项是 `--mem-fraction-static` 还是 0.85 时跑的；
+它只决定 pool 的大小，不改变算什么。上面的显存读数是 0.90 下重测的：
+
+- `smoke_test.py` 通过。
+- `check_prefill_decode.py` 通过：拆分时平均 KL 为 3.9e-3 到 4.5e-3，不拆分时为
+  3.8e-3 到 4.6e-3。它的 prefill 调用有 5587 到 16305 行，拆分时每一次都拆了。
+- `check_logprobs.py`，6K 和 40K 个 token 的 prompt，拆分和不拆分各跑两遍：拆分与
+  不拆分之间的差别（`|dlogprob|` 平均 0.06 到 0.10）和同一种设置两遍之间的差别
+  （0.06 到 0.11）一样大。
+- 同一次调用里把两条路径都跑一遍，逐行比较 top-k：0.004% 到 0.01% 的行有差别，
+  每行 2048 个位置里差 1 个。不拆分的路径对同样的输入连跑两次，差别也是这么大：
+  它来自 top-k kernel 在第 2048 名附近的取舍，不是拆分带来的。
+- 拆分之后各 rank 拿到的是同一张 top-k。不拆分时各 rank 各算各的，一次调用里会有
+  几行不同。
 
 ## 6. BF16 GEMM：decode batch 大小下的 kernel 行，和 prefill 大小下的调优
 
@@ -1092,8 +1339,9 @@ SGLANG_USE_AITER=1 HIP_VISIBLE_DEVICES=0 python3 utils/check_gemm_graph.py
 ### 6.2 Prefill 大小：hipBLASLt 最快，没有加行
 
 prefill 的一个 chunk 是 16384 个 token，最后一个 chunk 可以是任何大小。tuner 的
-第二轮覆盖 128 到 16384 个 token（`[7168, 3584]` 只到 2048：更长的 prefill 走
-第 7 节的按列拆分，不调用这个形状）。候选是 AITER 的 opus、汇编和 Triton kernel，
+第二轮覆盖 128 到 16384 个 token（`[7168, 3584]` 只到 2048：2048 个 token 及以上的
+调用不在全部行上算它，按列拆分时换成 `[896, 3584]`，按行分片时只在八分之一的行上
+算它，最多 2048 行，见第 7 节）。候选是 AITER 的 opus、汇编和 Triton kernel，
 以及 hipBLASLt；AITER 在 gfx942 上没有 FlyDSL 的 BF16 GEMM。
 
 hipBLASLt 每次调用的 GPU 微秒数，按 token 数。最后一列是 16384 个 token 时的
@@ -1177,29 +1425,45 @@ SGLang 为本模型的路由还有第二个 kernel，
 `biased_grouped_topk` 相同，但更慢：1 到 8 个 token 时每次调用 6.0 到 8.2 us，
 对 4.4 到 5.8 us。它保持关闭。
 
-## 7. Prefill：latent 上投影按列拆分
+## 7. Prefill：latent 上投影的拆分，按列和按行
 
 TP8 的一个 rank 持有八分之一的专家和注意力 head，但有些权重在每个 rank 上
 都是完整的（第 1 节），所以八张 GPU 把同一个乘积算了八遍。
-对一个 16384 个 token 的 prefill chunk，在一个 rank 上：
+对一个 16384 个 token 的 prefill chunk，不做任何拆分时，在一个 rank 上：
 
 | 每个 rank 上完整计算的部分 | 权重 | 每个 chunk 的 ms，所有层 |
 |:---|:---|---:|
 | Latent 上投影 | `[7168, 3584]`，92 层 | 109 |
 | Router logits 和 latent 下投影：前置 GEMM 的 6016 行中的 4480 行 | 92 层 | 前置 GEMM 的 185 中约 138 |
 | DSA q、kv 和 rope 投影 | `[2112, 7168]`，24 层 | 19 |
-| Indexer：query 投影、打分、top-k | 24 层 | 第 5 节 |
+| Indexer：query 投影、打分、top-k | 24 层 | 第 5 节；打分和 top-k 已经拆分（5.5 节） |
 
-对其中第一项，SGLang 有一种尾段，其中一个 rank 只算它自己那八分之一的输出列：
-`kimi_k3_amd/moe.py` 里的 `_column_split_tail`，`_forward_fused_hip`
-在调用不少于 2048 个 token 时走它。它来自上游在 gfx950 上使能本模型的 PR
+对其中第一项，SGLang 有两种尾段，都让一个 rank 只算上投影的八分之一。两种都来自上游
+在 gfx950 上使能本模型的 PR
 [sgl-project/sglang#51000](https://github.com/sgl-project/sglang/pull/51000)
-（提交 `ea93e2fcd0`），写在只给 ROCm 用的 `KimiK3MoEHipMixin` 里；NVIDIA 走
-`kimi_k3.py` 的 `_forward_fused`，不经过它。它原先只在 gfx950 上能走到。
-其中没有任何东西依赖那种 GPU，分支让 gfx942 也能走到它，靠的是 `kimi_k3.py` 里的
-两个条件。
+（提交 `ea93e2fcd0`），写在只给 ROCm 用的 `KimiK3MoEHipMixin`（`kimi_k3_amd/moe.py`）
+里；NVIDIA 走 `kimi_k3.py` 的 `_forward_fused`，不经过它们。两种原先都只在 gfx950 上
+能走到，分支让 gfx942 也能走到。一次调用走哪一种，看它的 token 数：
 
-| 步骤 | 之前 | 按列拆分，从每次调用 2048 个 token 起 |
+| 一次调用的 token 数 | 尾段 | 一个 rank 算上投影的哪八分之一 |
+|:---|:---|:---|
+| 少于 2048：decode 和短的 prefill 调用 | 和之前一样 | 不拆，每个 rank 算完整的上投影 |
+| 2048 到 4095 | 按列拆分，7.1 节 | 全部行，八分之一的输出列 |
+| 4096 及以上 | 按行分片，7.2 节 | 八分之一的行，全部输出列；MoE 前后的逐元素步骤也只在这些行上算 |
+
+- 两个阈值是 SGLang 上游的常量，`kimi_k3_amd/moe.py` 里的
+  `_UP_PROJ_COLUMN_SPLIT_MIN_TOKENS` 和 `_ROW_SHARDED_TAIL_MIN_TOKENS`，不是环境变量，
+  也不是启动参数。分支没有改它们，也没有在 MI325X 上重新标定。
+- 目标 benchmark 的 chunk 是 16384 个 token，走的是按行分片。按列拆分管的是 2048 到
+  4095 个新 token 的调用，例如 32000 个 token、cache 命中 90% 的请求，它要 prefill
+  的是 3200 个 token。
+
+### 7.1 按列拆分：2048 到 4095 个 token 的调用
+
+`_column_split_tail`：一个 rank 在全部行上只算它自己那八分之一的输出列。其中没有
+任何东西依赖 gfx950，分支让 gfx942 也能走到它，靠的是 `kimi_k3.py` 里的两个条件。
+
+| 步骤 | 之前 | 按列拆分 |
 |:---|:---|:---|
 | All-reduce | 一次：latent 和共享两个部分和，`T x 10752` 个值 | 两次：先是 latent 的和 `[T, 3584]`，然后是共享的和 `[T, 7168]` |
 | 上投影 | `[T, 3584]` 乘 `[7168, 3584]`，每个 rank 都算 | `[T, 3584]` 乘本 rank 的 `[896, 3584]`，在两次 all-reduce 之间 |
@@ -1209,7 +1473,7 @@ TP8 的一个 rank 持有八分之一的专家和注意力 head，但有些权�
 两种流程的图在下面，默认折叠，都是一个 rank 上的。
 
 <details>
-<summary>流程图：一个 rank 上的 MoE 层，每次调用少于 2048 个 token 和不少于 2048 个 token</summary>
+<summary>流程图：一个 rank 上的 MoE 层，每次调用少于 2048 个 token 和 2048 到 4095 个 token</summary>
 
 图里的名字：`gate_up` 是共享专家的 gate 和 up 两半。左边这一支算的是全部 2 个
 共享专家：checkpoint 把它们存成一个 6144 个通道的 MLP（第 2 节），本 rank 持有
@@ -1261,7 +1525,7 @@ TP8 的一个 rank 持有八分之一的专家和注意力 head，但有些权�
             out = routed_out + shared + residual
 ```
 
-每次调用不少于 2048 个 token；`r` 是 rank 号，0 到 7：
+每次调用 2048 到 4095 个 token，按列拆分；`r` 是 rank 号，0 到 7：
 
 ```text
                          x [T,7168]
@@ -1313,9 +1577,6 @@ TP8 的一个 rank 持有八分之一的专家和注意力 head，但有些权�
   分别做 norm 再相加得不到它。
 - 第二次 all-reduce 同时做两件事：把 8 个 rank 的共享专家部分和加起来，并把上投影的
   8 个列块拼起来，每个列块只有一个 rank 加过值。
-- 2048 这个阈值是 SGLang 上游的常量，`kimi_k3_amd/moe.py` 里的
-  `_UP_PROJ_COLUMN_SPLIT_MIN_TOKENS`，不是环境变量，也不是启动参数。分支没有改它，
-  也没有在 MI325X 上重新标定。
 
 `HIP_VISIBLE_DEVICES=0 python3 utils/bench_colsplit_tail.py` 在单卡上给两种尾段的
 kernel 计时，不含 all-reduce。GPU 微秒数：
@@ -1327,158 +1588,54 @@ kernel 计时，不含 all-reduce。GPU 微秒数：
 | 8192 | 623 | 114 | 736 | 104 | 15 | 74 | 193 | 544 |
 | 16384 | 1188 | 231 | 1419 | 200 | 30 | 159 | 389 | 1029 |
 
-- 一个满的 chunk 每层省 1.03 ms，92 层合计 95 ms。也就是每个 prefill 的
-  token 约 6 us：没有 cache 命中的 128000 个 token 的输入是 0.74 s，
-  32000 个是 0.19 s。
+- 按列拆分管的 2048 到 4095 个 token：每层省 132 到 280 us，92 层合计一次调用省
+  12 到 26 ms。表里 4096 个 token 及以上的三行现在走 7.2 的尾段，留在这里是因为
+  7.2 拿按列拆分作对照。
 - 两次 all-reduce 传送的值的数量和之前的一次相同。all-reduce 在 8 个 rank 上的
   代价没有测过（第 8 节），所以一次调用和两次调用之间的差别也没有测过。
 - 结果与旧尾段的不是逐 bit 相同。各项是一样的；上投影后的值在 all-reduce 之前
   就舍入进一个 rank 的部分和，而原先它是在 all-reduce 之后加到完整的和上的。
 - 2048 个 token 以下，包括 decode，`_forward_fused_hip` 启动的 kernel 及其顺序
   与 gfx942 之前走的路径相同。
-- 在开头那张表里的 12 层 server 上，`check_logprobs.py` 用 6K 和 40K 个 token 的
+- 检查是在按列拆分还管着 2048 个 token 以上全部调用的时候做的，此后它的代码没有
+  变。在开头那张表里的 12 层 server 上，`check_logprobs.py` 用 6K 和 40K 个 token 的
   prompt 测出的结果与旧尾段的差别，和同一个 server 两次运行之间的差别差不多大；
   `check_prefill_decode.py` 通过，平均 KL 为 3.5e-3 到 3.9e-3，之前是
   3.7e-3 到 3.9e-3。
+- 7.2 的按行分片接走 4096 个 token 及以上的调用之后，在前 48 层的 server 上又查了
+  一次落在按列拆分范围里的调用：`check_logprobs.py` 用 3015 到 3029 个 token 的
+  prompt 跑两遍，两遍之间 `|dlogprob|` 平均 0.07，和十几个 token 的 prompt（0.07）、
+  41K 个 token 的 prompt（0.07）一样。
 
-`kimi_k3_amd/moe.py` 的其他路径仍然只在 gfx950 上：按行分片的尾段，它上面的两个
-开关（`SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_ROUTED_FRONT`、
-`SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_STREAM`）、融合的 latent 尾段，以及经由 AITER
-调优表的合并 GEMM。在 gfx950 上，按行分片的尾段在它适用的调用上（不少于 4096 个
-token，由 MoE 自己加残差的层）取代按列拆分，这些调用上按列拆分只管 2048 到 4095
-个 token；在 gfx942 上它管 2048 个 token 以上的全部调用，包括 16384 个 token 的
-chunk。4096 个 token 以上走按列拆分的依据是本节的计时和两项检查；上游的 gfx950
-配方在这个范围走的是按行分片的尾段。按行分片怎么做、在 MI325X 上估计能省多少、
-在 gfx942 上打开它要动哪里，见 8.3 节。
+### 7.2 按行分片的尾段：4096 个 token 及以上的调用
 
-## 8. 长 prefill 加起来是多少，以及还有哪些未决事项
+按列拆分只拆了上投影这一个 GEMM。按行分片换了一个方向：一个 rank 只负责一次调用
+里八分之一的行，凡是权重在每个 rank 上都完整的步骤，都只在这八分之一的行上算。
+下面 `T` 是一次调用的 token 数，`T/8` 是一个 rank 负责的行数。
 
-### 8.1 128K prefill 的 kernel 耗时
+**上游的做法。** MoE 一侧是 `kimi_k3_amd/moe.py` 的 `_row_sharded_tail`，注意力
+输出一侧是 `layer_boundary/residual/attn_bank_hip.py`。和按列拆分一样来自
+[sgl-project/sglang#51000](https://github.com/sgl-project/sglang/pull/51000)，只在
+ROCm 的路径里，NVIDIA 不经过它：
 
-一个没有 cache 命中的 128000 个 token 的输入是 7 个 16384 个 token 的 chunk
-和一个 13312 个的。本文测过的 kernel 在一个 rank 上加起来如下；按 chunk 测量的
-部分按其 token 数折算。
-
-| 部分 | AITER W4A8、Triton 打分、重复的上投影，s | pyhip W4A8、FlyDSL 打分、按列拆分，s | 来源 |
-|:---|---:|---:|:---|
-| BF16 GEMM | 4.6 | 3.9 | 每个 chunk 585 和 494 ms，见下表 |
-| 路由专家 | 4.4 | 2.5 | 3.4 节 |
-| Indexer 打分和 top-k | 16.9 | 2.2 | 5.1 和 5.2 节 |
-| 稀疏注意力 | 0.9 | 0.9 | 5.3 节 |
-| KDA delta rule | 0.8 | 0.8 | 12 个 head 下的 Triton `chunk_kda`：每层每个 chunk 1.54 ms |
-| 合计 | 27.6 | 10.3 | 各部分舍入之前的和 |
-
-这不是对 prefill 时间的预测。没有计入合计的有：all-reduce，KDA 的短卷积和 norm，
-逐元素的 kernel（聚合、RMSNorm、SiTU、量化、各个加法），cache 的写入，
-以及 kernel 之间的 Python，eager 的 prefill 在每个 chunk 的每一层
-都要付这部分开销。
-
-一个 16384 个 token 的 chunk 的 BF16 GEMM，来自单卡上的
-`HIP_VISIBLE_DEVICES=0 python3 utils/bench_prefill_chunk.py`（hipBLASLt，每次调用的
-GPU 微秒数）：
-
-| GEMM | 权重 `[N, K]` | 层数 | 每次调用的 us | 每个 chunk 的 ms，所有层 |
-|:---|:---|---:|---:|---:|
-| MoE 前置 GEMM | `[6016, 7168]` | 92 | 2012 | 185.1 |
-| KDA q、k、v 和 g 投影 | `[6144, 7168]` | 69 | 2050 | 141.5 |
-| Latent 上投影，重复 | `[7168, 3584]` | 92 | 1189 | 109.4 |
-| Latent 上投影，本 rank 的列 | `[896, 3584]` | 92 | 200 | 18.4 |
-| 注意力输出投影 | `[7168, 1536]` | 93 | 573 | 53.3 |
-| 共享专家的下投影 | `[7168, 768]` | 92 | 336 | 30.9 |
-| DSA q、kv 和 rope 投影 | `[2112, 7168]` | 24 | 778 | 18.7 |
-| DSA 输出门 | `[1536, 7168]` | 24 | 584 | 14.0 |
-| Indexer query | `[4096, 1536]` | 24 | 356 | 8.5 |
-| KDA `f_a` 和 `b` | `[144, 7168]` | 69 | 106 | 7.3 |
-| DSA q 上投影 | `[2304, 1536]` | 24 | 213 | 5.1 |
-| DSA q absorb 和 v absorb（`bmm`） | `[12, 128, 512]`、`[12, 512, 128]` | 24 | 108, 101 | 5.0 |
-| Indexer key、head 权重 | `[128, 7168]`、`[32, 7168]` | 24 | 103, 71 | 4.2 |
-| KDA `f_b` | `[1536, 128]` | 69 | 26 | 1.8 |
-
-最大的两个跑在约 700 TFLOPS。AITER 的 tuner 在 128 到 16384 个 token 下测了这些
-形状：4096 个 token 及以上，它没有找到比 hipBLASLt 快 4% 以上的 kernel（6.2 节）。
-
-### 8.2 未决事项
-
-完整模型还没有在 TP8 下跑过。上面的一切都是 kernel 测量，或者是在裁剪过的
-server 上做的检查，所以第一次 8 卡运行应当给出评测指南里加载和显存的那些行、
-一次长 prefill 的 profile，以及 1 到 8 个请求在跑时的 decode 步耗时。已知的
-未决事项如下，能给出大小的按从大到小排列：
-
-- **长 prefill 的 all-reduce。** 一个 16384 个 token 的 chunk
-  在每次注意力之后 all-reduce 235 MB，在每次 MoE 之后 352 MB，按列拆分时是
-  117 MB 和 235 MB。AITER 的 all-reduce 接受最大 64 MiB 的 buffer
-  （`AITER_CUSTOM_AR_MAX_SIZE`）；超过这个大小 SGLang 回退到 RCCL。
-  其他选择是调高这个上限，以及 SGLang 的 quick all-reduce
-  （`ROCM_QUICK_REDUCE_QUANTIZATION=FP`）。三者都没有在 8 个 rank 上计过时，
-  而这一项可能和 8.1 那张表里的任何一行一样大。
-- **Indexer 在各 rank 之间拆分**（5.2 节）：一个 128K prefill 里最多 1.9 s。它是
-  `_indexer_tp_split` 里的一个条件。
-- **前置 GEMM 中重复的行**（第 7 节）：router 和 latent 的行
-  在每个 rank 上占一个 chunk 的 138 ms，占一个 128K prefill 的 1.1 s，
-  如果拆分到 8 个 rank 上只会剩下八分之一。在 gfx950 上，SGLang 让每个 rank
-  只算这些行里自己的那一份（`SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_ROUTED_FRONT`）；
-  这条路径在 gfx942 上走不到。它是按行分片的一部分，见 8.3 节。
-- **KDA delta rule**：用 Triton kernel 时占一个 128K prefill 的 0.8 s。SGLang
-  为它写的 HIP kernel（`kda_prefill_gfx950`）需要 16x16x32 的 BF16 矩阵指令
-  和最多 157 KiB 的 LDS，而 gfx942 没有这些。
-- **Decode，稀疏注意力**：AITER 的 Gluon kernel 每步可以省 0.3 到 0.5 ms
-  （5.4 节）；这个决定需要一次精度评测。
-- **Decode，KDA**：SGLang 和 AITER 的融合 KDA decode kernel 是为 gfx950 构建的，
-  而且 AITER `v0.1.31.post1` 没有 `flydsl_kda_decode_with_f_b`。
-  gfx942 跑的是第 2 节的 Triton kernel。
-- **Decode，路由专家**：在 1 到 3 个请求在跑时，pyhip 每步比 AITER 的 kernel 慢
-  0.8 到 1.5 ms（3.4 节）。
-- **精度**：两种 W4A8 模式都还没有跑过完整模型的评测。两种模式的差别
-  在于如何舍入专家的输入，AITER 是 MXFP8 值，pyhip 是每个 token 行
-  一个 FP32 scale 的 FP8，也在于 down GEMM 的输入是否量化（3.5 节）。只有这样的
-  评测才能衡量这一点。如果评测结果偏向 MXFP8 值，3.3 节的 2 的幂 scale
-  规则能让 pyhip 的 kernel 以同样的速度得到这些值；如果一行里的大输入
-  确实有影响，专家的输入每 128 列一个 scale 正是 vLLM 在 Hopper 上用的做法，
-  而 pyhip 给 TP rank 的 kernel 需要把它加进去。
-- **并发**：`launch_tp8_server.sh` 传入 `--max-running-requests 50
-  --cuda-graph-max-bs-decode 50`，decode graph 捕获 1、2、4、8、12、16、24、32、
-  40、48 和 50 的 batch。50 是它的 KDA state pool 允许的上限：150 个 slot，每个
-  运行中的请求占 3 个，更大的值 SGLang 会压到 50 并给出警告。在裁剪过的 server 上，
-  用启动脚本自己的参数：
-  - 到 50 的 graph 每张 GPU 占 0.82 GB，到 4 是 0.29 GB；12 层和 24 层的 server
-    上一样。
-  - 64 个长 prompt 同时发出、50 个在跑时，`--mem-fraction-static 0.85` 留在 pool
-    之外的 37.7 GB 在峰值还剩 17 到 20 GB，4 个在跑时剩 22 GB；
-    `check_prefill_decode.py` 和 `check_logprobs.py` 通过。
-  - 运行中的请求占着的 state slot 不能留给 cache 的前缀。50 个在跑时一个也不剩：
-    64 个 prompt 里每种 cache 命中模式有 15 个没有命中，4 个在跑时是 1 到 3 个。
-    8 个在跑时占 24 个 slot，剩 126 个。
-  - 超过 50 个请求要同时加大 state pool，每个请求 3 个 slot。`--max-running-requests 64
-    --cuda-graph-max-bs-decode 64 --max-mamba-cache-size 192` 能启动并通过同样的
-    检查，graph 占 0.94 GB；多出的 42 个 slot 在完整模型上估计从 KV cache 拿走
-    2.2 GB。
-
-  没有在 8 卡上验证的是 KV cache：按评测指南的显存预算它约 0.63 M 个 token，
-  同时在跑的请求先受它限制，128K 的输入约 4 个，64K 约 9 个，32K 约 18 个，其余的
-  在队列里等。8 个并发的 128K 请求需要约 1.04 M 个 token，要靠调高
-  `--mem-fraction-static` 或者缩小 state pool 来腾出，两者都没有试过。
-
-### 8.3 后续可以优化的点：prefill 按行分片
-
-第 7 节的按列拆分只拆了 latent 上投影这一个 GEMM。对长 prefill，上游在 gfx950 上
-还有一种拆得更多的做法：按行分片。它和按列拆分来自同一个 PR
-（[sgl-project/sglang#51000](https://github.com/sgl-project/sglang/pull/51000)），
-同样写在只给 ROCm 用的 `KimiK3MoEHipMixin` 里，NVIDIA 不经过它。在 gfx950 上，
-不少于 4096 个 token 的调用在由 MoE 自己加残差的层上默认走它；在 gfx942 上走不到，
-分支也没有改它。本节是读代码得到的分析，数字是按行数从本文已有的测量折算出来的
-估计，没有在 MI325X 上测过。
-
-**做法。** 注意力输出在各个 rank 上的部分和不做 all-reduce，改做 reduce-scatter：
-一个 rank 只拿到它那八分之一行上的完整的和，下面记作 `T/8` 行。之后，权重在每个
-rank 上都完整的步骤只在这 `T/8` 行上算。专家的权重是按通道拆分的，一个 rank 仍然
-要在全部 `T` 行上算它的通道，所以专家之前把输入 all-gather 回全部行，专家之后把
-部分和 reduce-scatter 回本 rank 的行。
+- 注意力输出在每个 rank 上是部分和。原先用 all-reduce 把它补全，每个 rank 拿到全部
+  `T` 行；按行分片改做 reduce-scatter，rank `r` 只拿到第 `r` 段 `T/8` 行上的完整的和。
+- MoE 之前的读取在这 `T/8` 行上做：残差相加、attention-residual 聚合和 RMSNorm，
+  它们是一个 kernel（第 2 节的 `_agg_kernel`）。
+- 专家的权重是按通道拆分的，一个 rank 要在全部 `T` 行上算它的通道。所以专家之前把
+  norm 过的输入 all-gather 回全部行，前置 GEMM、共享专家和路由专家照旧在 `T` 行上
+  算；专家之后把 latent 和共享两个部分和各做一次 reduce-scatter，回到本 rank 的行。
+- 尾段在 `T/8` 行上做：latent 的 RMSNorm、完整的上投影 `[7168, 3584]`，以及上投影、
+  共享和残差的三路相加。最后一次 all-gather 把 8 段 `T/8` 行的输出接成完整的残差流，
+  下一层照常读它。
+- `T` 不是 8 的倍数时补齐到 8 的倍数，补的行是零，没有人读。
+- 在 gfx950 上它不需要开关：4096 个 token 及以上的调用默认走它。它上面还有两个默认
+  关闭的开关，把更多的步骤放到 `T/8` 行上，见 8.3 节；分支没有把它们带到 gfx942。
 
 **和 SP-MoE 的关系。** 思路和 SGLang 在 EP 下的 SP-MoE 相同（`kimi_k3.py` 的
 `_shards_moe_rows`，collective 在 `k3_sp_collective.py`）：注意力输出
-reduce-scatter 成 token 分片，MoE 层在本 rank 的分片上跑，之后 all-gather，或者让
-残差流也留在分片上（`SGLANG_K3_SP_ATTN_RES`）。不同的是专家权重怎么放，这决定了
-专家那一段要不要 collective：
+reduce-scatter 成 token 分片，MoE 层在本 rank 的分片上跑，之后 all-gather。不同的是
+专家权重怎么放，这决定了专家那一段要不要 collective：
 
 | | SP-MoE（EP，注意力 TP） | 按行分片（TP8，本节） |
 |:---|:---|:---|
@@ -1486,17 +1643,14 @@ reduce-scatter 成 token 分片，MoE 层在本 rank 的分片上跑，之后 al
 | 专家的输入 | a2a 把每一行直接送到它的专家所在的 rank | all-gather 回全部 `T` 行，每个 rank 在全部行上算自己的通道 |
 | 专家之后 | 没有 TP 的 reduce | 部分和 reduce-scatter 回本 rank 的 `T/8` 行 |
 
-流程图在下面，默认折叠。两张都是 TP8 的一个 rank 上、一次不少于 4096 个 token 的
-调用。
+流程图在下面，默认折叠。
 
 <details>
-<summary>流程图：gfx950 上按行分片的 MoE 层，不带开关和带两个开关</summary>
+<summary>流程图：一个 rank 上按行分片的 MoE 层，每次调用 4096 个 token 及以上</summary>
 
 图里的名字：`T` 是这次调用的 token 数，补齐到 8 的倍数。带 `_r` 的是本 rank 那
-`T/8` 行上的完整值，`_part` 是全部 `T` 行上本 rank 的部分和，其余名字和第 7 节的
-图相同。
-
-图 A，`_row_sharded_tail`，不需要任何开关：
+`T/8` 行上的完整值，`_part` 是全部 `T` 行上本 rank 的部分和，其余名字和 7.1 的图
+相同。
 
 ```text
                attention output: o_proj partial sum [T,7168]
@@ -1517,7 +1671,7 @@ reduce-scatter 成 token 分片，MoE 层在本 rank 的分片上跑，之后 al
            x [T,7168]                                        |
                 |                                            |
    front GEMM, shared experts, routed experts:               |
-   all T rows, same steps as in section 7                    |
+   all T rows, on one stream                                 |
                 |                                            |
           +-----+--------------------+                       |
           |                          |                       |
@@ -1543,9 +1697,376 @@ shared_part [T,7168]       latent_part [T,3584]              |
                  out [T,7168]
 ```
 
-图 B，再打开 `SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_ROUTED_FRONT=1` 和
-`SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_STREAM=1`。两个开关默认关闭，上游 cookbook 里
-MI350X 和 MI355X 要做 prefill 的配方都打开了：
+</details>
+
+每个步骤在多少行上算：
+
+| 步骤 | 按列拆分（7.1） | 按行分片 |
+|:---|:---|:---|
+| MoE 之前的残差相加、attention-residual 聚合、RMSNorm | `T` | `T/8` |
+| 前置 GEMM，top-k，专家输入的量化，共享专家，路由专家 | `T` | `T` |
+| Latent 的 RMSNorm | `T` | `T/8` |
+| Latent 上投影 | `T` 行乘本 rank 的 `[896, 3584]` | `T/8` 行乘完整的 `[7168, 3584]`，乘法量相同 |
+| 上投影、共享、残差相加 | `T`，分两步 | `T/8`，一个 kernel |
+
+一层里的 collective，括号里是一个 16384 个 token 的 chunk 时的大小：
+
+| | 按列拆分（7.1） | 按行分片 |
+|:---|:---|:---|
+| 注意力输出 `[T, 7168]`（235 MB） | all-reduce | reduce-scatter |
+| MoE 的输入 | 没有 | all-gather，每个 rank 送出 `[T/8, 7168]`（29 MB） |
+| Latent 部分和 `[T, 3584]`（117 MB） | all-reduce | reduce-scatter |
+| 共享部分和 `[T, 7168]`（235 MB） | all-reduce | reduce-scatter |
+| MoE 的输出 | 没有 | all-gather，每个 rank 送出 `[T/8, 7168]`（29 MB） |
+| 合计 | 3 次 all-reduce | 3 次 reduce-scatter，2 次 all-gather |
+
+共享专家在按列拆分时跑在第二个 stream 上，和路由专家并行；按行分片时两者在同一个
+stream 上先后跑。裁剪 server 的 trace 里这个并行没有省下时间：第二个 stream 上的
+kernel 全部和路由专家的 kernel 重叠，后者因此慢下来的量，和共享专家单独跑一遍的
+耗时相当。
+
+**在 gfx942 上打开它，改了三处。** 都是平台条件，没有新的 kernel、环境变量或启动
+参数：
+
+| 改动 | 文件 | 作用 |
+|:---|:---|:---|
+| `_row_sharded_tail_eligible` 和 `ffn_row_shards_hip` 的平台条件加上 gfx942 | `kimi_k3_amd/moe.py` | MoE 一侧：4096 个 token 及以上的调用走 `_row_sharded_tail` |
+| 读取端的 import 和 `completing_fusions` 的条件加上 gfx942 | `layer_boundary/residual/attn_bank.py` | 注意力输出一侧：改做 reduce-scatter，MoE 之前的读取在本 rank 的行上做 |
+| `row_shard_bank_hooks_hip` 的调用条件加上 gfx942 | `kimi_k3.py` | 建模型时把上面两侧接到每一层上 |
+
+- 两侧问的是同一个判断（`takes_row_sharded_tail`），所以一次调用在一层里要么两侧都
+  按行分片，要么都不。它的其余条件只看模型配置和并行方式，不看层号：裁剪 server 的
+  47 个 MoE 层全部走了它，完整模型的 92 个 MoE 层也是同样的条件。
+- 这条路径上跑的 kernel 在 gfx942 上原先都有：读取是同一个 `_agg_kernel`，只是只算
+  本 rank 的行；GEMM 是 hipBLASLt；三路相加是 `sglang::add3_kernel`，2048 个 token
+  以下的路径一直在用它。
+- gfx950 的另外两个开关仍然只在 gfx950 上读（8.3 节）。
+
+**Kernel 耗时。** `SGLANG_USE_AITER=1 HIP_VISIBLE_DEVICES=0 python3 utils/bench_rowshard_tail.py`
+在单卡上按 TP8 的形状给两段计时，不含 collective。GPU 微秒数，每个值是五次计时的
+中位数。
+
+MoE 之前的读取。一层读 1 到 8 个快照：`attn_res_block_size` 是 12，每 12 层存一个，
+层越靠后读得越多，92 个 MoE 层平均 4.4 个：
+
+| Token 数 | 快照数 | 全部行 | 本 rank 的 `T/8` 行 | 省 |
+|---:|---:|---:|---:|---:|
+| 4096 | 1 | 79 | 14 | 65 |
+| 4096 | 4 | 127 | 22 | 105 |
+| 4096 | 8 | 204 | 32 | 172 |
+| 8192 | 1 | 156 | 24 | 132 |
+| 8192 | 4 | 245 | 37 | 208 |
+| 8192 | 8 | 390 | 62 | 328 |
+| 16384 | 1 | 303 | 42 | 261 |
+| 16384 | 4 | 479 | 67 | 413 |
+| 16384 | 8 | 750 | 110 | 640 |
+
+尾段。按列拆分的四步是 latent 的 RMSNorm、`[896, 3584]` 的 GEMM、加进 896 列、
+加残差；按行分片的三步是 `T/8` 行上的 RMSNorm、完整的 GEMM、三路相加：
+
+| Token 数 | RMSNorm | GEMM `[896, 3584]` | 加进 896 列 | 加残差 | 按列拆分 | RMSNorm | GEMM `[7168, 3584]` | 3 路相加 | 按行分片 | 省 |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4096 | 14 | 55 | 9 | 37 | 115 | 4 | 58 | 9 | 72 | 43 |
+| 8192 | 26 | 105 | 16 | 73 | 219 | 6 | 101 | 14 | 121 | 98 |
+| 16384 | 49 | 199 | 30 | 159 | 436 | 9 | 170 | 27 | 207 | 230 |
+
+- 两个 GEMM 的乘法量相同，耗时也接近。省下的主要是逐元素的 kernel：它们的耗时和
+  行数成正比，行数少了八分之七。
+- 一个 16384 个 token 的 chunk，按每层的快照数把读取省下的加起来是 41 ms，尾段是
+  92 x 230 us = 21 ms，合计约 62 ms。一个没有 cache 命中的 128000 个 token 的输入
+  约 0.48 s。
+- 这是 kernel 耗时的求和，而且省下的大部分是逐元素的 kernel，它们不在 8.1 那张表的
+  合计里。同样的求和在下面那个裁剪 server 的形状下是每个 chunk 22 ms，那里
+  all-gather 走 RCCL 时实测的 TTFT 少 27 ms，所以这种求和对 kernel 这一部分是
+  靠得住的；没有把握的是下面的 collective。
+
+**Collective。** 上面的求和没有算它，而按行分片把每层的 3 次 all-reduce 换成了 3 次
+reduce-scatter 加 2 次 all-gather：
+
+- SGLang 在 ROCm 上对这两种 collective 都先试 AITER 的实现，超过大小上限才用 RCCL。
+  reduce-scatter 按整个输入算，上限是 AITER 的 all-reduce 上限 64 MiB
+  （`AITER_CUSTOM_AR_MAX_SIZE`）；all-gather 按一个 rank 送出的大小算，8 个 rank 时
+  上限是 64 MiB（`AITER_CUSTOM_AG_MAX_SIZE`）。
+- 这两个上限是 AITER 的默认值，不是在 MI325X 上测出来的分界。all-gather 的那个是
+  AITER 登记的 1 GiB pool 装得下的大小：pool 除以 rank 数的两倍。
+- 所以一个 16384 个 token 的 chunk 的 3 次 reduce-scatter 走 RCCL，和它们取代的
+  all-reduce 一样；2 次 all-gather 走 AITER。`SGLANG_USE_AITER_AG=0` 让 all-gather
+  也走 RCCL，启动脚本没有设它。
+- 8 个 rank 上这些 collective 各要多久没有测过，所以按行分片在 TP8 下净省多少也
+  没有测过。
+
+在裁剪过的 server 上（前 48 层），两种尾段在同一次启动里交替跑。它的 rank 数比 8
+少，一个 rank 负责的行更多，上面两张表里省下的比例更小，all-gather 送出的大小是
+TP8 的两倍，所以下面的数字说明的是方向，不是 TP8 的收益。一次调用的 TTFT，相对
+按列拆分：
+
+| 一次调用的 token 数 | 一个 rank 送进 all-gather 的大小 | 按行分片，all-gather 走 AITER（默认） | 按行分片，all-gather 走 RCCL |
+|---:|---:|:---|:---|
+| 4096 | 14.7 MB | 快 2.7% | 快 3.6% |
+| 8192 | 29.4 MB | 快 0.3% | 快 2.1% |
+| 16384 | 58.7 MB | 持平到慢 0.6% | 快 1.4% |
+
+- 目标 benchmark 的 12 种请求（32K 到 128K，cache 命中 0% 到 90%）在默认设置下，
+  按行分片和按列拆分的 TTFT 相差在 -0.7% 到 +0.6% 之间；all-gather 走 RCCL 时，
+  测过的 4 种（64K 和 128K，命中 0% 和 60%）快 1.2% 到 1.4%。
+- 原因在 rank 0 的 trace 里。一个 16384 个 token 的 chunk、48 层的 collective
+  kernel 时间：每层的 3 次 all-reduce 合计 369 ms，换成 reduce-scatter 是 214 ms，
+  省 156 ms；新增的 94 次 all-gather 走 AITER 时要 162 ms，每次 1.5 到 2.0 ms，
+  走 RCCL 时要 138 ms，每次 1.3 到 1.7 ms。前一种合计比按列拆分多 6 ms，后一种少
+  23 ms。
+- 按 TTFT 的差折算，AITER 的 all-gather 在一个 rank 送出 14.7 MB 时每次慢 0.02 到
+  0.05 ms，94 次合计不到 TTFT 的 1%，在两次测量的波动以内；29.4 MB 时每次慢
+  0.13 ms，58.7 MB 时慢 0.30 ms。
+
+**两种 all-gather 单独计时。** 上面的差是从 TTFT 和 trace 里折算出来的。在裁剪
+server 用的那几张 GPU 之间、server 之外再直接测一遍，两种测法：
+
+- 经 SGLang 的 TP group 调 server 调的那个 `all_gather_into_tensor`，输入是一个
+  rank 的 `[行数, 7168]` BF16，`SGLANG_USE_AITER_AG` 在每次调用前切换，两种实现
+  交替。一个数是连续 20 次调用的墙钟时间除以 20，取三遍的中位数。这个计时脚本
+  不在仓库里。
+- AITER 自己的测试，不经过 SGLang，量的是 kernel 时间：
+  `python3 op_tests/multigpu_tests/test_allgather.py -d bf16 -s <行数>,7168`。
+
+| 一个 rank 送出 | 经 SGLang：AITER，ms | 经 SGLang：RCCL，ms | AITER 相对 RCCL | AITER 的测试：AITER / RCCL，us |
+|---:|---:|---:|:---|:---|
+| 1.8 MB | 0.058 | 0.067 | 快 13% | |
+| 3.7 MB | 0.106 | 0.108 | 持平 | |
+| 7.3 MB | 0.209 | 0.190 | 慢 10% | 211 / 180 |
+| 14.7 MB | 0.396 | 0.356 | 慢 11% | 411 / 344 |
+| 29.4 MB | 0.778 | 0.685 | 慢 14% | 767 / 673 |
+| 58.7 MB | 1.539 | 1.329 | 慢 16% | 1617 / 1318 |
+
+- 两种测法方向相同：一个 rank 送出 3 到 4 MB 以下时 AITER 快，以上时 RCCL 快。
+  58.7 MB 时每次差 0.21 ms，94 次是 20 ms，和上面 trace 里的 24 ms、TTFT 里的
+  29 ms 对得上。
+- 两种实现的下限其实相同。这台机器的 GPU 两两之间各有一条 XGMI 链路，RCCL 的日志
+  给它记的是 48 GB/s。all-gather 里每个 rank 要从每个对端各收一份数据，各走各的
+  链路，所以最快是一份数据除以链路的速率，和 rank 数无关。RCCL 用的是 ring，但它
+  把环铺满了全部链路，实测每条链路 45 GB/s；AITER 是每个 rank 一个 kernel 直接读
+  各个对端，实测 39 GB/s。只在两张卡之间测时，两者都是 47 到 48 GB/s。
+- AITER 每次调用的固定开销更小，0.02 ms 对 0.03 到 0.05 ms，所以小数据上它快。
+  decode 的 collective 都在这一边：`[8, 7168]` 的 all-reduce，AITER 是 0.017 ms，
+  RCCL 是 0.029 ms。
+- AITER 的 kernel 在同时读几个对端时为什么慢下来，没有查到底。排除了一条：不是
+  线程不够。它的另一个 kernel 线程的分法相同、每个线程每轮读的字节数只有八分之一，
+  同样的大小上反而到了 41 到 42 GB/s。
+- 这些是比 8 少的 rank 数上的结果。TP8 的一个 rank 在 16384 个 token 的 chunk 上
+  送出 29.4 MB，在 4096 个 token 的调用上送出 7.3 MB，都落在上表 RCCL 更快的
+  范围里；但 8 个 rank 之间每个 rank 要同时读 7 个对端，没有测过。在 8 张卡上测它，
+  在 AITER 的仓库里跑：
+
+  ```bash
+  for rows in 512 1024 2048; do
+    python3 op_tests/multigpu_tests/test_allgather.py -t 8 -d bf16 -s ${rows},7168
+  done
+  ```
+
+  512、1024 和 2048 行对应 4096、8192 和 16384 个 token 的调用。看汇总表里
+  `withGraph` 为 False、`dim` 为 0 的两行：`use_custom` 为 False 的是 RCCL，为
+  True 的是 AITER。
+
+**检查。** 在同一个裁剪 server 上（前 48 层，47 个 MoE 层），用的是分支的代码和
+启动脚本设的环境变量，indexer 的行拆分开着。两种尾段靠一个只在测试进程里生效的
+hook 来回开关，hook 不在仓库里：
+
+- `smoke_test.py` 通过。
+- `check_prefill_decode.py` 通过：按行分片时平均 KL 为 3.9e-3 到 4.5e-3，按列拆分时
+  也是 3.9e-3 到 4.5e-3。它的 prefill 调用有 5587 到 16305 个 token，每一次都走了
+  按行分片。
+- `check_logprobs.py`，6K 和 40K 个 token 的 prompt，两种尾段各跑两遍：两种尾段之间
+  的差别（`|dlogprob|` 平均 0.06 到 0.09）和同一种尾段两遍之间的差别（0.06 到
+  0.09）一样大。
+- 4096 到 4681 个 token 的调用另查了一遍：只有这一段的 3 次 reduce-scatter 输入都
+  不超过 64 MiB，走的是 AITER 而不是 RCCL。`check_logprobs.py` 用 4215 到 4229 个
+  token 的 prompt，每个 prompt 是一次调用：两种尾段之间 `|dlogprob|` 平均 0.06 到
+  0.08，同一种两遍之间 0.06 到 0.07。
+- all-gather 改走 RCCL 时，同样的三项也通过：平均 KL 为 3.9e-3 到 4.3e-3；两种
+  all-gather 之间 `|dlogprob|` 平均 0.07 到 0.08，同一种两遍之间 0.05 到 0.09。
+- 以上各项是 `--mem-fraction-static` 还是 0.85 时跑的。下面两项是 0.90 下重测的。
+- 显存和 5.5 节只开行拆分时一样：8 个 128K 的 prompt 同时发出，再加三轮不清缓存的
+  混合长度，torch 持有的显存最多 235.5 GiB，设备空闲最少 13.5 GiB，server 没有
+  退出。8 个 128K 的 prompt 到最后一个出第一个 token 是 123.1 s，0.85 时是 122.6 到
+  123.2 s。
+- 最后不带 hook 再跑一遍，用的就是分支的代码和启动脚本的参数、环境变量：
+  `smoke_test.py` 通过；`check_prefill_decode.py` 的平均 KL 为 3.9e-3 到 4.3e-3；
+  `check_logprobs.py` 用 6K 个 token 的 prompt 跑两遍，`|dlogprob|` 平均 0.07；
+  8 个 128K 的 prompt 同时发出、每个再生成 2048 个 token，没有退出，server 日志里
+  没有 `HSA_STATUS_ERROR_OUT_OF_RESOURCES`。这一遍每 0.5 秒读一次驱动的计数，
+  空闲最少 10.2 GiB，比上一条低 3 GiB。两个读数的来源不同：上一条是 HIP 运行时的
+  计数，在每次 indexer 调用前后读；这一条是驱动的计数，它把 torch 已经还回、驱动
+  尚未回收的块也算作已用（3.6 节），给出的是空闲的下限。
+
+`kimi_k3_amd/moe.py` 的其他路径仍然只在 gfx950 上：按行分片上面的两个开关
+（`SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_ROUTED_FRONT`、
+`SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_STREAM`，8.3 节）、融合的 latent 尾段，以及经由
+AITER 调优表的合并 GEMM。
+
+## 8. 长 prefill 加起来是多少，以及还有哪些未决事项
+
+### 8.1 128K prefill 的 kernel 耗时
+
+一个没有 cache 命中的 128000 个 token 的输入是 7 个 16384 个 token 的 chunk
+和一个 13312 个的。本文测过的 kernel 在一个 rank 上加起来如下；按 chunk 测量的
+部分按其 token 数折算。
+
+| 部分 | 分支之前：AITER W4A8、Triton 打分、每个 rank 算全部 indexer 行和完整的上投影，s | 分支：pyhip W4A8、FlyDSL 打分、indexer 按行拆分、上投影按行分片，s | 来源 |
+|:---|---:|---:|:---|
+| BF16 GEMM | 4.6 | 3.8 | 每个 chunk 585 和 491 ms，见下表 |
+| 路由专家 | 4.4 | 2.5 | 3.4 节 |
+| Indexer 打分和 top-k | 16.9 | 0.3 | 5.1、5.2 和 5.5 节 |
+| 稀疏注意力 | 0.9 | 0.9 | 5.3 节 |
+| KDA delta rule | 0.8 | 0.8 | 12 个 head 下的 Triton `chunk_kda`：每层每个 chunk 1.54 ms |
+| 合计 | 27.6 | 8.3 | 各部分舍入之前的和 |
+
+这不是对 prefill 时间的预测。没有计入合计的有：collective（all-reduce、
+reduce-scatter、all-gather，以及 indexer 的汇集），KDA 的短卷积和 norm，
+逐元素的 kernel（聚合、RMSNorm、SiTU、量化、各个加法），cache 的写入，
+以及 kernel 之间的 Python，eager 的 prefill 在每个 chunk 的每一层
+都要付这部分开销。按行分片省下的约 0.48 s（7.2 节）大部分在逐元素的 kernel 里，
+所以也不在这张表里。右边一列里，indexer 的 0.3 s 是按得分数折算的（5.5 节），
+没有在 8 个 rank 上测过。
+
+一个 16384 个 token 的 chunk 的 BF16 GEMM，来自单卡上的
+`HIP_VISIBLE_DEVICES=0 python3 utils/bench_prefill_chunk.py`（hipBLASLt，每次调用的
+GPU 微秒数）：
+
+| GEMM | 权重 `[N, K]` | 层数 | 每次调用的 us | 每个 chunk 的 ms，所有层 |
+|:---|:---|---:|---:|---:|
+| MoE 前置 GEMM | `[6016, 7168]` | 92 | 2012 | 185.1 |
+| KDA q、k、v 和 g 投影 | `[6144, 7168]` | 69 | 2050 | 141.5 |
+| Latent 上投影，不拆 | `[7168, 3584]` | 92 | 1189 | 109.4 |
+| Latent 上投影，按列拆分：本 rank 的列 | `[896, 3584]` | 92 | 200 | 18.4 |
+| Latent 上投影，按行分片：本 rank 的 2048 行 | `[7168, 3584]` | 92 | 170 | 15.6 |
+| 注意力输出投影 | `[7168, 1536]` | 93 | 573 | 53.3 |
+| 共享专家的下投影 | `[7168, 768]` | 92 | 336 | 30.9 |
+| DSA q、kv 和 rope 投影 | `[2112, 7168]` | 24 | 778 | 18.7 |
+| DSA 输出门 | `[1536, 7168]` | 24 | 584 | 14.0 |
+| Indexer query | `[4096, 1536]` | 24 | 356 | 8.5 |
+| KDA `f_a` 和 `b` | `[144, 7168]` | 69 | 106 | 7.3 |
+| DSA q 上投影 | `[2304, 1536]` | 24 | 213 | 5.1 |
+| DSA q absorb 和 v absorb（`bmm`） | `[12, 128, 512]`、`[12, 512, 128]` | 24 | 108, 101 | 5.0 |
+| Indexer key、head 权重 | `[128, 7168]`、`[32, 7168]` | 24 | 103, 71 | 4.2 |
+| KDA `f_b` | `[1536, 128]` | 69 | 26 | 1.8 |
+
+- 上投影的三行里一个 chunk 只走一行。585 ms 是其余各行加上“不拆”那一行，491 ms
+  是其余各行加上“按行分片”那一行，一个 16384 个 token 的 chunk 走的就是它；它的
+  170 us 来自 7.2 节的 `bench_rowshard_tail.py`。
+- 最大的两个跑在约 700 TFLOPS。AITER 的 tuner 在 128 到 16384 个 token 下测了这些
+  形状：4096 个 token 及以上，它没有找到比 hipBLASLt 快 4% 以上的 kernel（6.2 节）。
+
+### 8.2 未决事项
+
+完整模型在 TP8 下跑过，结果在评测指南里：加载和显存的那些行、多模态检查、
+GPQA-Diamond，以及性能测试的全部 36 组（8 个并发）。5.5 节的行拆分和预留、
+7.2 节的按行分片不在这些运行的代码里，还没有在 8 卡上跑过。本文的一切仍然是
+kernel 测量，或者是在裁剪过的 server 上做的检查。性能测试给出了 8 个请求在跑时
+的 decode 步耗时，27 到 28 ms；8 卡上还缺的是一次长 prefill 里各 kernel 的耗时
+（评测指南的 `run_profile.sh` 能录下这样的 trace，本文还没有用到它），以及
+1 到 7 个请求在跑时的 decode 步耗时。
+已知的未决事项如下，能给出大小的按从大到小排列：
+
+- **长 prefill 的 collective。** 一个 16384 个 token 的 chunk 在每个 MoE 层做 3 次
+  reduce-scatter（输入 235 MB、117 MB 和 235 MB）和 2 次 all-gather（每个 rank 送出
+  29 MB），见 7.2 节。reduce-scatter 的输入超过 AITER 的 64 MiB 上限
+  （`AITER_CUSTOM_AR_MAX_SIZE`），SGLang 回退到 RCCL；all-gather 走 AITER。这一项
+  可能和 8.1 那张表里的任何一行一样大，而它在 8 个 rank 上没有计过时。三种
+  collective 各有一个同样没有在 8 个 rank 上测过的选择，下面的数字都来自 rank 数
+  更少的测量（7.2 节）：
+  - all-gather：启动脚本保持默认，走 AITER。一个 rank 送出 3 到 4 MB 以上时 RCCL
+    快 10% 到 16%，裁剪过的 server 上 TTFT 因此少 1.1% 到 1.7%。7.2 节给了在 8 张
+    卡上直接比较两者的命令。如果 8 个 rank 上也是 RCCL 快，有两种设法：
+    `SGLANG_USE_AITER_AG=0` 让 all-gather 全走 RCCL；或者用
+    `AITER_CUSTOM_AG_MAX_SIZE` 把 AITER 的上限降到测出来的分界，小的仍然走
+    AITER。这个部署里走这条路径的只有按行分片的两次 all-gather，两种设法效果相同。
+  - reduce-scatter：调高上限，让 AITER 接下这些大小。输入 29 到 59 MB 时两种实现
+    相差不到 3%，看不出调高的好处。
+  - all-reduce：2048 到 4095 个 token 的调用每层做 3 次（7.1 节），输入 15 到
+    59 MB，都在 AITER 的 64 MiB 上限以内。输入 29 到 59 MB 时 RCCL 快 11% 到 15%，
+    分界在 10 MB 上下；`AITER_CUSTOM_AR_MAX_SIZE` 可以把上限降到那里。同一个变量
+    也是 reduce-scatter 的上限：降下来之后，4096 到 4681 个 token 的调用的
+    reduce-scatter 也改走 RCCL。
+- **Indexer 的汇集**（5.5 节）：按行拆分之后，每个 DSA 层每次调用多一次汇集，一个
+  没有 cache 命中的 128K 请求合计 25 GB。它在 8 个 rank 上要多久没有测过；最少行数
+  1024 也没有在 MI325X 上标定。
+- **前置 GEMM 中重复的行**（第 7 节）：router 和 latent 的行
+  在每个 rank 上占一个 chunk 的 138 ms，占一个 128K prefill 的 1.1 s，
+  如果拆分到 8 个 rank 上只会剩下八分之一。在 gfx950 上，SGLang 让每个 rank
+  只算这些行里自己的那一份（`SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_ROUTED_FRONT`）。
+  它建在按行分片的尾段之上，在 gfx942 上还走不到，见 8.3 节。
+- **KDA delta rule**：用 Triton kernel 时占一个 128K prefill 的 0.8 s。SGLang
+  为它写的 HIP kernel（`kda_prefill_gfx950`）需要 16x16x32 的 BF16 矩阵指令
+  和最多 157 KiB 的 LDS，而 gfx942 没有这些。
+- **Decode，稀疏注意力**：AITER 的 Gluon kernel 每步可以省 0.3 到 0.5 ms
+  （5.4 节）；这个决定需要一次精度评测。
+- **Decode，KDA**：SGLang 和 AITER 的融合 KDA decode kernel 是为 gfx950 构建的，
+  而且 AITER `v0.1.31.post1` 没有 `flydsl_kda_decode_with_f_b`。
+  gfx942 跑的是第 2 节的 Triton kernel。
+- **Decode，路由专家**：在 1 到 3 个请求在跑时，pyhip 每步比 AITER 的 kernel 慢
+  0.8 到 1.5 ms（3.4 节）。
+- **精度**：完整模型的评测只跑过启动脚本的默认设置，也就是 pyhip 的 kernel：
+  GPQA-Diamond 94.4%，官方分数 94.2，见评测指南。AITER 自己的 kernel 那一种模式
+  没有跑过，两种模式还没有比较过。两种模式的差别
+  在于如何舍入专家的输入，AITER 是 MXFP8 值，pyhip 是每个 token 行
+  一个 FP32 scale 的 FP8，也在于 down GEMM 的输入是否量化（3.5 节）。只有这样的
+  评测才能衡量这一点。如果评测结果偏向 MXFP8 值，3.3 节的 2 的幂 scale
+  规则能让 pyhip 的 kernel 以同样的速度得到这些值；如果一行里的大输入
+  确实有影响，专家的输入每 128 列一个 scale 正是 vLLM 在 Hopper 上用的做法，
+  而 pyhip 给 TP rank 的 kernel 需要把它加进去。
+- **并发**：`launch_tp8_server.sh` 传入 `--max-running-requests 50
+  --cuda-graph-max-bs-decode 50`，decode graph 捕获 1、2、4、8、12、16、24、32、
+  40、48 和 50 的 batch。50 是它的 KDA state pool 允许的上限：150 个 slot，每个
+  运行中的请求占 3 个，更大的值 SGLang 会压到 50 并给出警告。在裁剪过的 server 上，
+  用启动脚本自己的参数：
+  - 到 50 的 graph 每张 GPU 占 0.82 GB，到 4 是 0.29 GB；12 层和 24 层的 server
+    上一样。
+  - 显存，每 0.5 秒读一次驱动的计数（`amd-smi` 报的那个数，是空闲的下限，见
+    3.6 节）：启动之后 GPU 空闲 21.5 GiB；64 个 1.5K 到 4.4K token 的 prompt 同时
+    发出、50 个在跑时，空闲最少 12.4 GiB；8 个 128K 的 prompt 同时发出时最少
+    13.2 GiB，每个再生成 2048 个 token 时最少 10.2 GiB；8 个长度不等、最长 128K 的
+    prompt 同时发出三轮，最少 10.6 GiB（5.5 节和 7.2 节）。`check_prefill_decode.py`
+    和 `check_logprobs.py` 通过。
+  - 运行中的请求占着的 state slot 不能留给 cache 的前缀。50 个在跑时一个也不剩：
+    64 个 prompt 里每种 cache 命中模式有 15 个没有命中，4 个在跑时是 1 到 3 个。
+    8 个在跑时占 24 个 slot，剩 126 个。
+  - 超过 50 个请求要同时加大 state pool，每个请求 3 个 slot。`--max-running-requests 64
+    --cuda-graph-max-bs-decode 64 --max-mamba-cache-size 192` 能启动并通过同样的
+    检查，graph 占 0.94 GB；多出的 42 个 slot 在完整模型上估计从 KV cache 拿走
+    2.2 GB。
+
+  同时在跑的请求先受 KV cache 限制，超出的在队列里等。它的大小由启动脚本的
+  `--mem-fraction-static 0.90` 定：评测指南记的是 8 卡上 1,227,968 个 token，够
+  8 个 128K 输入、2K 输出的请求同时在跑（1.04 M 个 token）。配方的 0.85 是
+  440,960 个 token，只够 3 个 128K 的请求。
+
+### 8.3 后续可以优化的点：按行分片上面的两个开关
+
+7.2 节的按行分片把 MoE 前后的逐元素步骤和上投影放到了本 rank 的 `T/8` 行上。前置
+GEMM 里 router 和 latent 下投影的 4480 行仍然在全部 `T` 行上算，每一层的输出也还
+要 all-gather 回全部行。上游在 gfx950 上有两个建在按行分片之上的开关，把这两处也
+放到 `T/8` 行上。它们和按行分片来自同一个 PR
+（[sgl-project/sglang#51000](https://github.com/sgl-project/sglang/pull/51000)），
+只在 ROCm 的路径里，NVIDIA 不经过它们。两个开关默认关闭，上游 cookbook 里 MI350X
+和 MI355X 要做 prefill 的配方都打开了。这两条路径只在 gfx950 上走得到，分支没有
+改这一点：在 gfx942 上设了开关，前置 GEMM 和残差流的做法都不变，唯一的变化是
+注意力的输出投影直接写进补齐到 8 的倍数的行里，省掉 reduce-scatter 之前的一次
+拷贝。本节是读代码得到的分析，数字是按行数从本文已有的测量折算出来的估计，没有在
+MI325X 上测过。
+
+| 开关 | 做什么 |
+|:---|:---|
+| `SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_ROUTED_FRONT=1` | 前置 GEMM 里 router 和 latent 下投影的行、top-k 和专家输入的量化，都只在本 rank 的 `T/8` 行上算。all-gather 回全部行的是量化后的专家输入和 top-k，以及共享专家要读的 norm 过的输入 |
+| `SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_STREAM=1` | MoE 的输出留在本 rank 的行上，不做最后那次 all-gather。下一层注意力之前的读取也在这些行上做，读出的输入再 all-gather 回全部行 |
+
+第二个开关和 SP-MoE 让残差流留在分片上的做法（`SGLANG_K3_SP_ATTN_RES`）是同一个
+思路。流程图在下面，默认折叠，是 TP8 的一个 rank 上、一次 4096 个 token 及以上的
+调用，两个开关都打开；不带开关的图在 7.2 节。
+
+<details>
+<summary>流程图：gfx950 上按行分片的 MoE 层，两个开关都打开</summary>
+
+图里的名字和 7.2 节的图相同：`T` 是这次调用的 token 数，补齐到 8 的倍数；带 `_r`
+的是本 rank 那 `T/8` 行上的完整值，`_part` 是全部 `T` 行上本 rank 的部分和。
 
 ```text
                attention output: o_proj partial sum [T,7168]
@@ -1601,58 +2122,52 @@ MI350X 和 MI355X 要做 prefill 的配方都打开了：
 
 每个步骤在多少行上算：
 
-| 步骤 | 现在（第 7 节的按列拆分） | 图 A | 图 B |
-|:---|:---|:---|:---|
-| MoE 之前的残差相加、attention-residual 聚合、RMSNorm | `T` | `T/8` | `T/8` |
-| 前置 GEMM 里 router 和 latent 下投影的 4480 行 | `T` | `T` | `T/8` |
-| Top-k，专家输入的量化 | `T` | `T` | `T/8` |
-| 共享专家，路由专家 | `T` | `T` | `T` |
-| Latent 的 RMSNorm | `T` | `T/8` | `T/8` |
-| Latent 上投影 | `T` 行乘本 rank 的 `[896, 3584]` | `T/8` 行乘完整的 `[7168, 3584]`，乘法量相同 | 同图 A |
-| 上投影、共享、残差相加 | `T` | `T/8` | `T/8` |
+| 步骤 | 现在（7.2 节的按行分片） | 两个开关都打开 |
+|:---|:---|:---|
+| 注意力之前的读取：attention-residual 聚合、RMSNorm | `T` | `T/8` |
+| MoE 之前的读取：残差相加、attention-residual 聚合、RMSNorm | `T/8` | `T/8` |
+| 前置 GEMM 里 router 和 latent 下投影的 4480 行 | `T` | `T/8` |
+| Top-k，专家输入的量化 | `T` | `T/8` |
+| 共享专家，路由专家 | `T` | `T` |
+| Latent 的 RMSNorm 和上投影，上投影、共享、残差相加 | `T/8` | `T/8` |
 
 一层里的 collective，括号里是一个 16384 个 token 的 chunk 时的大小：
 
-| | 现在 | 图 A | 图 B |
-|:---|:---|:---|:---|
-| 注意力输出 `[T, 7168]`（235 MB） | all-reduce | reduce-scatter | reduce-scatter |
-| MoE 的输入 | 没有 | all-gather，每个 rank 送出 `[T/8, 7168]`（29 MB） | 同图 A，另加一次 all-gather：专家的 FP8 输入、scale 和 top-k，每个 rank 7.8 MB |
-| Latent 部分和 `[T, 3584]`（117 MB） | all-reduce | reduce-scatter | reduce-scatter |
-| 共享部分和 `[T, 7168]`（235 MB） | all-reduce | reduce-scatter | reduce-scatter |
-| MoE 的输出 | 没有 | all-gather，每个 rank 送出 `[T/8, 7168]`（29 MB） | 没有：输出留在本 rank 的行上，下一层的注意力在这些行上读出它的输入之后再 all-gather |
-| 合计 | 3 次 all-reduce | 3 次 reduce-scatter，2 次 all-gather | 3 次 reduce-scatter，3 次 all-gather |
+| | 现在（7.2 节） | 两个开关都打开 |
+|:---|:---|:---|
+| 注意力的输入 | 没有 | all-gather，每个 rank 送出 `[T/8, 7168]`（29 MB） |
+| 注意力输出 `[T, 7168]`（235 MB） | reduce-scatter | reduce-scatter |
+| MoE 的输入 | all-gather，每个 rank 送出 `[T/8, 7168]`（29 MB） | 同左，另加一次 all-gather：专家的 FP8 输入、scale 和 top-k，每个 rank 7.8 MB |
+| Latent 部分和 `[T, 3584]`（117 MB） | reduce-scatter | reduce-scatter |
+| 共享部分和 `[T, 7168]`（235 MB） | reduce-scatter | reduce-scatter |
+| MoE 的输出 | all-gather，每个 rank 送出 `[T/8, 7168]`（29 MB） | 没有：输出留在本 rank 的行上 |
+| 合计 | 3 次 reduce-scatter，2 次 all-gather | 3 次 reduce-scatter，3 次 all-gather |
 
 在 MI325X 上估计能省多少，一个 rank、一个 16384 个 token 的 chunk，92 层合计：
 
-| 部分 | 现在 | 按行分片 | 每个 chunk 省 | 每个 128K prefill 省 | 需要 |
+| 部分 | 现在 | 打开之后 | 每个 chunk 省 | 每个 128K prefill 省 | 需要的开关 |
 |:---|---:|---:|---:|---:|:---|
-| Latent 尾段：上投影和相加 | 每层 389 us | 每层 197 us | 18 ms | 0.14 s | 图 A |
-| 前置 GEMM 里 router 和 latent 的行 | 138 ms | 约 17 ms | 约 121 ms | 约 0.9 s | 图 B |
+| 前置 GEMM 里 router 和 latent 的行 | 138 ms | 约 17 ms | 约 121 ms | 约 0.9 s | `..._ROUTED_FRONT` |
+| 注意力之前的读取 | 约 47 ms | 约 7 ms | 约 40 ms | 约 0.3 s | `..._STREAM` |
 
-- 两行的“现在”都是第 7 节的数字。197 us 是旧尾段在 2048 个 token 上测到的用时
-  （第 7 节计时表的第一行），也就是完整的上投影和三路相加跑在 `T/8` 行上；17 ms
-  是 138 ms 的八分之一，`[4480, 7168]` 在 2048 行上没有单独测过。
-- 两项合计约 1.1 s，8.1 那张表右边一列的合计是 10.3 s。
-- 没有算进去的：降到 `T/8` 行的逐元素 kernel（聚合、RMSNorm、各个加法、top-k、
-  量化），它们也不在 8.1 的合计里；以及 collective 的变化，见下面。
+- 138 ms 是第 7 节开头那张表的数字；17 ms 是它的八分之一，`[4480, 7168]` 在
+  2048 行上没有单独测过。
+- 注意力之前的读取和 MoE 之前的读取是同一个 kernel（`_agg_kernel`），这一行用的是
+  7.2 节给后者计的时：按每层的快照数相加，全部行约 47 ms，`T/8` 行约 7 ms。注意力
+  的读取没有单独测过。
+- 没有算进去的：top-k 和量化这些逐元素的 kernel，以及 collective 的变化。
 
-在 gfx942 上打开它要动的地方，都没有试过：
+在 gfx942 上打开它们要动的地方，都没有试过：
 
-- **图 A 是 SGLang 里的条件，不涉及 kernel。** `kimi_k3_amd/moe.py` 的
-  `_row_sharded_tail_eligible` 第一个条件就是 `_is_gfx95`；读取端的挂接也只在
-  gfx950 上：`attn_bank.py` 对 `attn_bank_hip` 的 import、`ffn_row_shards_hip`，
-  以及 `kimi_k3.py` 里的 `row_shard_bank_hooks_hip`。阈值
-  `_ROW_SHARDED_TAIL_MIN_TOKENS = 4096` 是上游在 gfx950 上定的常量。
-- **图 B 还依赖 SGLang 自己的 gfx950 W4A8 kernel。** `shard_front` 在 `T/8` 行上
-  把专家的输入量化成 MXFP8（`k3_a8w4_gfx950.quant_mxfp8`），all-gather 的是量化后
-  的值，专家的 kernel 直接读它。gfx942 上的专家走 AITER 的 `fused_moe`，交给它的
-  是 BF16 的输入，量化在 AITER 里面（第 3 节）。要走图 B，或者 all-gather BF16 的
-  输入，每个 rank `[T/8, 3584]`，一个 16384 个 token 的 chunk 时是 15 MB；或者让
-  AITER 的入口接受已经量化的输入。
-- **Collective 要在 8 卡上测。** reduce-scatter 和 all-gather 在 ROCm 上先试 AITER
-  的实现，超过它的大小上限就回退到 RCCL。SGLang 对 reduce-scatter 用的是
-  all-reduce 的上限，默认 64 MiB，上表的 235 MB 和 117 MB 都超过它，和 8.2 里
-  all-reduce 的情况一样。3 次 all-reduce 换成 3 次 reduce-scatter 加 2 到 3 次
-  all-gather 之后是快是慢，没有数字。
-- **检查。** 打开之后要重跑第 7 节的两项检查，`check_logprobs.py` 和
-  `check_prefill_decode.py`。
+- **`..._ROUTED_FRONT` 依赖 SGLang 自己的 gfx950 W4A8 kernel。** `shard_front` 在
+  `T/8` 行上把专家的输入量化成 MXFP8（`k3_a8w4_gfx950.quant_mxfp8`），all-gather 的
+  是量化后的值，专家的 kernel 直接读它。gfx942 上的专家走 AITER 的 `fused_moe`，
+  交给它的是 BF16 的输入，量化在 AITER 里面（第 3 节）。要走这条路，或者
+  all-gather BF16 的输入，每个 rank `[T/8, 3584]`，一个 16384 个 token 的 chunk 时
+  是 15 MB；或者让 AITER 的入口接受已经量化的输入。
+- **`..._STREAM` 是 SGLang 里的条件，不涉及 kernel。** `attn_bank.py` 里读 stream 的
+  三处只认 gfx950，把各层串起来的 `link_hip_paths` 也只在 gfx950 上调用。
+- **Collective 要在 8 卡上测。** 两个开关把每层的 all-gather 从 2 次变成 3 次，
+  多出的那次是 7.8 MB。all-gather 走 AITER 还是 RCCL 的问题（7.2 节、8.2 节）在
+  这里同样存在。
+- **检查。** 打开之后要重跑 7.2 节的检查。

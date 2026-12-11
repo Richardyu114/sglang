@@ -1844,8 +1844,7 @@ class KimiK3MoE(KimiK3MoEHipMixin, nn.Module):
         if cp_shard_rows:
             return self._forward_cp_shard_rows(hidden_states)
         if hidden_states.shape[0] > 0 and self._eligible_for_fused_front:
-            # gfx950's row-sharded tail may return this rank's rows;
-            # gfx942 takes the column-split tail only
+            # the row-sharded tail may leave the stream on this rank's rows (gfx950)
             if _is_gfx95 or _is_gfx942:
                 return self._forward_fused_hip(hidden_states, prefix_sum=prefix_sum)
             out = self._forward_fused(hidden_states, prefix_sum=prefix_sum)
@@ -3178,7 +3177,7 @@ class KimiK3DecoderLayer(nn.Module):
         sp_collective = k3_sp_collective.enabled()
         bank = None
         if self.use_attn_residuals:
-            row = row_shard_bank_hooks_hip(self) if _is_gfx95 else {}
+            row = row_shard_bank_hooks_hip(self) if _is_gfx95 or _is_gfx942 else {}
             bank = AttnBankState(
                 attn_bank,
                 self.self_attention_res_proj,

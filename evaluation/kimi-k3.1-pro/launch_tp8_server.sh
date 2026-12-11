@@ -42,6 +42,9 @@ done
 export HIP_VISIBLE_DEVICES=${GPUS}
 export SGLANG_USE_AITER=1
 export PYTORCH_HIP_ALLOC_CONF=garbage_collection_threshold:0.95
+# GiB per GPU that torch may not take; the threshold above counts from this limit.
+# Without it the indexer's row split aborts the server under concurrent long prompts.
+export SGLANG_ROCM_RUNTIME_RESERVE_GB=10
 export SGLANG_OPT_MAMBA_SKIP_DECODE_LOCK=1
 export HSA_USERPTR_FOR_PAGED_MEM=0
 export SGLANG_AITER_K3_OPT=1

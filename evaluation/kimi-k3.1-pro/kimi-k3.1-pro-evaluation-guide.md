@@ -204,9 +204,11 @@ The 42 added slots take 2.2 GB per GPU from the KV cache, about 0.14 M tokens.
 
 The launcher is the MI355X Low-Latency recipe of the cookbook page
 (`docs/cookbook/autoregressive/Moonshotai/Kimi-K3.1-Pro.mdx`), which has no
-gfx942 recipe, with three differences: the parts that do nothing on gfx942 are
-left out, it admits 50 running requests where the recipe has 4, and it passes
-`--mem-fraction-static 0.90` where the recipe has 0.85 (memory budget below).
+gfx942 recipe, with four differences: the parts that do nothing on gfx942 are
+left out, it admits 50 running requests where the recipe has 4, it passes
+`--mem-fraction-static 0.90` where the recipe has 0.85, and it sets
+`SGLANG_ROCM_RUNTIME_RESERVE_GB=10` where the recipe has 6 (memory budget
+below for the last two).
 It also spells out `--page-size 64` and `--hybrid-cache-checkpoints-level 2`,
 the values SGLang takes for this model without the flags, because the prefix
 cache follows from them.
@@ -229,6 +231,7 @@ Check these lines, in the order they appear. The log's GB are GiB.
 | `[aiter] import [module_deepgemm_opus] under ...` | the BF16 GEMM rows for this model are in use: AITER loaded the kernels they name |
 | `Capture target decode CUDA graph end. bs=[1, 2, 4, 8, 12, 16, 24, 32, 40, 48, 50], ... mem usage=...` | the decode graphs for up to 50 running requests, and the memory they took: 0.83 GB |
 | `max_total_num_tokens=1227968, ..., max_running_requests=50, context_len=1048576, ...` | the KV cache capacity in tokens and the limit on running requests |
+| `DSA indexer: prefill logits/top-k rows split across attn-TP (tp=8) for extends of at least 1024 rows` | each rank scores its share of a prefill's rows in the DSA indexer, an eighth of the scoring work. Logged after startup, once per rank, at the first prefill batch of 1024 tokens or more with a sequence longer than 2048 tokens |
 
 With `AITER_USE_PYHIP_A8W4_MOE=0` the `fused_moe` line is absent and AITER
 names its own expert kernels, once per padded token count:
@@ -270,6 +273,15 @@ Of the 24.9 GB kept outside, the decode graphs take 0.83 GB. With 8 requests of
 128K input and 2K output tokens running at once, `rocm-smi` showed 10.2 GB per
 GPU still free at the peak; that reading counts the blocks torch keeps cached
 as used.
+
+That run did not have the reserve. `SGLANG_ROCM_RUNTIME_RESERVE_GB=10` caps
+what torch holds on a GPU, in use and cached together, at 245.98 GB, 10 GB
+less than the HBM; with the launcher's `garbage_collection_threshold:0.95`,
+torch then returns cached blocks to the driver once it holds more than
+233.7 GB. The reserve takes no memory by itself and does not change the pool
+sizes above. What it keeps free is for the ROCm runtime and RCCL, whose
+allocations do not go through torch. The row split of the DSA indexer needs
+it: without it, concurrent long prompts abort the server (Troubleshooting).
 
 ## 4. Test the server
 
@@ -482,6 +494,12 @@ the 8 requests decode, at a median ITL of 24 ms, while one is in prefill and
 three wait in the queue, and TTFT includes the wait. Reference lines, not
 final: a TPOT mean of 50 ms and a TPOT P90 of 70 ms.
 
+These groups ran on the code before the DSA indexer's row split, the reserve
+and the row-sharded MoE tail
+([enablement record](kimi-k3.1-pro-enablement.md), sections 5.5 and 7.2).
+All three change the time of a long prefill only; the sweep has not been run
+with them.
+
 The benchmark's logs in `bench/` carry one
 `Calling super().encode with {'add_special_tokens': False}` warning per
 request, from the model's tokenizer; it does not change the results.
@@ -549,6 +567,21 @@ MI355X, to pass through `EXTRA_ARGS`:
   The server runs, on AITER's own kernels. For `pyhip is not importable`
   repeat the AITER install, which brings pyhip. `expert parallelism is not
   served` means the server was started with EP.
+- `HSA_STATUS_ERROR_OUT_OF_RESOURCES` with `Available Free mem : 0 MB`, then
+  `CUDA error: too many resources requested for launch`, while several long
+  prompts are in prefill: torch's cache has taken the whole GPU, and the ROCm
+  runtime found no memory for an allocation of its own. The launcher prevents
+  it with `SGLANG_ROCM_RUNTIME_RESERVE_GB=10`; a server started another way
+  needs the variable too
+  ([enablement record](kimi-k3.1-pro-enablement.md), section 5.5).
+- `amd-smi` shows nearly all of a GPU's memory used for a few seconds at the
+  end of the weight load, two or three times: this is expected. SGLang returns
+  torch's cache to the driver after each layer's expert weights are laid out,
+  and the driver counts a returned block as used until it has reclaimed it, a
+  second or two later. On a layer-truncated server with the same weights per
+  GPU, `amd-smi` showed 245 to 253 GiB then while the process held no more
+  than 209 GiB ([enablement record](kimi-k3.1-pro-enablement.md),
+  section 3.6).
 - `FlyDSL fp8_mqa_logits unavailable; DSA prefill indexer uses Triton`: the
   indexer scores of a prefill run the Triton kernel, about nine times slower
   on long inputs. Check the FlyDSL install.

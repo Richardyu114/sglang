@@ -97,6 +97,7 @@ from sglang.srt.utils import (
     get_bool_env_var,
     is_cuda,
     is_gfx95_supported,
+    is_gfx942_supported,
     is_gfx1250_supported,
     is_hip,
     is_npu,
@@ -150,6 +151,7 @@ _use_aiter = get_bool_env_var("SGLANG_USE_AITER") and _is_hip
 _is_fp8_fnuz = is_fp8_fnuz()
 _is_gfx95_supported = is_gfx95_supported()
 _use_aiter_gfx95 = _use_aiter and _is_gfx95_supported
+_is_gfx942_supported = is_gfx942_supported()
 _is_gfx1250_supported = is_gfx1250_supported()
 # Whether the aiter preshuffle paged-MQA path (page_size=64 + Preshuffle=True +
 # KVBlockSize=64) can be used. Falls back to the legacy page_size=1 / KVBlockSize=1
@@ -2139,7 +2141,10 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
     ) -> Optional[_IndexerTpSplit]:
         # Every input is identical across the group, so all ranks take the same
         # branch and the all-gather cannot diverge.
-        if not (_is_cuda or _is_gfx95_supported) or self.tp_split_min_rows is None:
+        if (
+            not (_is_cuda or _is_gfx95_supported or _is_gfx942_supported)
+            or self.tp_split_min_rows is None
+        ):
             return None
         if self.dsa_enable_prefill_cp or is_cp_active(forward_batch):
             return None

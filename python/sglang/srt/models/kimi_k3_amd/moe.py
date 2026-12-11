@@ -30,18 +30,26 @@ from sglang.srt.model_executor.runner_backend_utils.breakable_cuda_graph.context
     is_in_breakable_cuda_graph,
 )
 from sglang.srt.runtime_context import get_exec, get_parallel
-from sglang.srt.utils import is_gfx95_supported, is_hip, print_info_once
+from sglang.srt.utils import (
+    is_gfx95_supported,
+    is_gfx942_supported,
+    is_hip,
+    print_info_once,
+)
 from sglang.srt.utils.common import cdiv, get_bool_env_var
 
 if TYPE_CHECKING:
     from sglang.kernels.ops.communication.k3_ll_comm_hip import LLComm
 
 _is_gfx95 = is_gfx95_supported()
+# The row-sharded tail and its FFN read call no gfx950-only kernel.
+_row_sharded_tail_supported = _is_gfx95 or is_gfx942_supported()
 _use_aiter = is_hip() and get_bool_env_var("SGLANG_USE_AITER")
 if _is_gfx95:
     from sglang.kernels.ops.attention import k3_attn_res_read_hip
     from sglang.kernels.ops.gemm import kimi_k3_latent_tail_hip
     from sglang.srt.layers import attn_residual_hip
+if _row_sharded_tail_supported:
     from sglang.srt.layers.layer_boundary.residual.attn_bank_hip import (
         RowShardRead,
         row_shard,
@@ -309,10 +317,10 @@ class KimiK3MoEHipMixin:
         return out if prefix_sum is None else out + prefix_sum
 
     def _row_sharded_tail_eligible(self, num_tokens: int, has_prefix: bool) -> bool:
-        """Whether the tail runs on this rank's 1/TP of the rows (gfx950 prefill
-        batches; see _row_sharded_tail)."""
+        """Whether the tail runs on this rank's 1/TP of the rows (gfx950 / gfx942
+        prefill batches; see _row_sharded_tail)."""
         return (
-            _is_gfx95
+            _row_sharded_tail_supported
             and num_tokens >= _ROW_SHARDED_TAIL_MIN_TOKENS
             and self.tp_size > 1
             and has_prefix
@@ -664,13 +672,13 @@ class KimiK3MoEHipMixin:
 
 
 def ffn_row_shards_hip(layer) -> Optional[Callable[[int], bool]]:
-    """gfx950: the batch-size predicate under which a KimiK3DecoderLayer's FFN read
-    completes the attention output's sum on this rank's rows and leaves the written
-    residual there for the row-sharded latent-MoE tail, or None."""
+    """gfx950 / gfx942: the batch-size predicate under which a KimiK3DecoderLayer's
+    FFN read completes the attention output's sum on this rank's rows and leaves the
+    written residual there for the row-sharded latent-MoE tail, or None."""
     if layer._sp_moe or layer.all_reduce_fusion:
         return None
     if not (
-        _is_gfx95
+        _row_sharded_tail_supported
         and layer._ffn_writes_stream
         and isinstance(layer.mlp, KimiK3MoEHipMixin)
     ):
@@ -708,7 +716,7 @@ def pad_o_proj_rows(
 
 
 def row_shard_bank_hooks_hip(layer) -> dict:
-    """gfx950: a KimiK3DecoderLayer's row-sharded FFN read (ffn_row_shards_hip)
+    """gfx950 / gfx942: a KimiK3DecoderLayer's row-sharded FFN read (ffn_row_shards_hip)
     as AttnBankState keywords, {} without one. Sets layer._row_shards, and runs
     after the attention built o_proj's wrappers: under a row-sharded switch,
     o_proj writes into rows padded for its reduce-scatter."""
