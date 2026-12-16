@@ -17,6 +17,6 @@ cd "$(dirname "$0")"
   --api-key EMPTY \
   --datasets gpqa_diamond \
   --generation-config '{"temperature": 1.0, "top_p": 0.95, "reasoning_effort": "max", "max_tokens": 131072, "stream": true, "timeout": 7200}' \
-  --eval-batch-size 16 \
+  --eval-batch-size 32 \
   --work-dir logs/gpqa \
   "$@"

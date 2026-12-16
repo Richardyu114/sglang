@@ -34,6 +34,10 @@
 #          The first request puts the shared part into the cache, the second
 #          leaves the checkpoint at the end of the shared part, and every
 #          measured request resumes from it.
+# Check    The server logs a Triton kernel that takes a second or more to compile
+#          after it is ready; such a compile stalls the requests in flight. With
+#          the server's log at hand (SERVER_LOG), a group that saw one is listed
+#          at the end and in $OUT/late_compiles.txt: its numbers include the stall.
 set -euo pipefail
 cd "$(dirname "$0")"
 
@@ -46,6 +50,8 @@ WARMUP=${WARMUP:-4}                             # warmup requests of an ISL, 0 f
 OUT=${OUT:-logs/perf/$(date +%Y%m%d_%H%M%S)}
 BASE_URL=${BASE_URL:-http://127.0.0.1:30000}
 MODEL_PATH=${MODEL_PATH:-/models/Kimi-K3.1-Pro} # its tokenizer cuts and counts the prompts
+# The log of the running server: the newest one of launch_tp8_server.sh, if it is here.
+SERVER_LOG=${SERVER_LOG:-$(ls -t logs/server_tp8_*.log 2> /dev/null | head -n 1 || true)}
 # --flush-cache sends this key; the default is the one of launch_tp8_server.sh.
 export SGLANG_ADMIN_API_KEY=${SGLANG_ADMIN_API_KEY:-kimi-k31-admin}
 # The model card's sampling settings; the usage chunk carries the server's token counts.
@@ -87,7 +93,22 @@ bench() {
   exit 1
 }
 
+# late_compiles: lines of the server log about a Triton kernel compiled after it was
+# ready, one per rank and kernel (srt/utils/triton_load_watch.py).
+late_compiles() {
+  if [ -f "$SERVER_LOG" ]; then
+    grep -c "to compile after serving started" "$SERVER_LOG" || true
+  else
+    echo 0
+  fi
+}
+
 mkdir -p "$OUT/bench"
+if [ -f "$SERVER_LOG" ]; then
+  log "server log: $SERVER_LOG"
+else
+  log "no server log here: kernels compiled while a group runs go unnoticed"
+fi
 log "laying out the prompts of this run"
 # shellcheck disable=SC2086
 python3 prepare_dataset.py \
@@ -114,13 +135,19 @@ for isl in $ISL_LIST; do
       log "$group"
       if [ "$cache" = 0 ]; then
         # Cache 0: an empty cache, then the measured requests.
+        compiled_before=$(late_compiles)
         bench "$group" "$prompts" "$osl" "$REQUESTS" "$CONCURRENCY" --flush-cache
       else
         # Cache > 0, fill: an empty cache, then two requests with the group's shared
         # part, one after the other; they leave its KV cache and a KDA state at its end.
         bench "prime_$group" "${prompts}_prime" 16 2 1 --flush-cache
         # Cache > 0, measure: no flush, every request takes the shared part from the cache.
+        compiled_before=$(late_compiles)
         bench "$group" "$prompts" "$osl" "$REQUESTS" "$CONCURRENCY"
+      fi
+      compiled=$(($(late_compiles) - compiled_before))
+      if [ "$compiled" -gt 0 ]; then
+        echo "$group: $compiled log lines" >> "$OUT/late_compiles.txt"
       fi
     done
   done
@@ -129,3 +156,7 @@ done
 rm -rf "$OUT/prompts"
 python3 summary_csv.py "$OUT"
 log "done: $OUT/summary.csv"
+if [ -f "$OUT/late_compiles.txt" ]; then
+  log "the server compiled kernels while these groups ran (grep 'to compile after serving started' $SERVER_LOG):"
+  cat "$OUT/late_compiles.txt"
+fi

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
-"""HIP Kimi-K3 fused Kimi Delta Attention decode for gfx950 (MI350X / MI355X).
+"""HIP Kimi-K3 fused Kimi Delta Attention decode for gfx950 (MI350X / MI355X)
+and gfx942 (MI300X / MI325X; tested on MI325X only).
 
 The extension is JIT-compiled with ``torch.utils.cpp_extension`` on first use
 and cached under ``TORCH_EXTENSIONS_DIR``.
@@ -11,13 +12,14 @@ import os
 
 import torch
 
+from sglang.kernels.arch import current_arch
 from sglang.kernels.kda_kernels import _cuda_source
 
 _ext = None
 
 
 def load_ext():
-    """Build and cache the gfx950 HIP extension."""
+    """Build and cache the HIP extension for the local GPU arch."""
     global _ext
     if _ext is None:
         from sglang.srt.utils.cpp_extension_loader import (
@@ -25,11 +27,13 @@ def load_ext():
         )
 
         # torch's JIT builds for every arch in PYTORCH_ROCM_ARCH
+        arch = current_arch().hip.gcn_arch
         previous_arch = os.environ.get("PYTORCH_ROCM_ARCH")
-        os.environ["PYTORCH_ROCM_ARCH"] = "gfx950"
+        os.environ["PYTORCH_ROCM_ARCH"] = arch
         try:
             _ext = load_extension_with_recovery(
-                name="kda_decode_gfx950",
+                # one build per arch: the object holds code for that arch only
+                name=f"kda_decode_{arch}",
                 sources=[_cuda_source("attention/kda_decode_gfx950.cu")],
                 extra_cuda_cflags=["-O3"],
                 extra_cflags=["-O3"],

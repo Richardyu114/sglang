@@ -2297,7 +2297,10 @@ class KimiK3DeltaAttention(nn.Module):
         if not self.use_full_rank_gate:
             return False
         if not (
-            self.do_fuse_qkvbfg or get_exec().kernel.enable_amd_monokernel or _is_gfx95
+            self.do_fuse_qkvbfg
+            or get_exec().kernel.enable_amd_monokernel
+            or _is_gfx95
+            or _is_gfx942
         ):
             return False
         # Block-FP8 / MXFP8 in-proj needs dequantized BF16 buffers; a raw row-cat

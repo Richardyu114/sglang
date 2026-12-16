@@ -80,6 +80,13 @@ echo "server log: ${log_file}"
 # a request ends and where a later request leaves the path of an earlier one, so a
 # prefix shared by several requests is reused from the third of them on; level 3 also
 # keeps one at every prefill chunk and decode tracking boundary.
+# --linear-attn-prefill-backend and --linear-attn-decode-backend are placeholders: triton
+# is what SGLang takes without them, and on gfx942 that backend runs AITER's FlashKDA for
+# prefill and the fused HIP kernel for decode. Switch them here when the KDA prefill or
+# decode kernels move to another backend.
+# --mamba-ssm-dtype float32 is also what SGLang takes without the flag. Both of those
+# kernels take an FP32 KDA state only; with bfloat16 the state pool halves, but prefill
+# falls back to chunk_kda and decode to the unfused kernels, which are slower.
 # shellcheck disable=SC2086
 sglang serve \
   --trust-remote-code \
@@ -95,6 +102,9 @@ sglang serve \
   --max-mamba-cache-size 150 \
   --mamba-radix-cache-strategy extra_buffer_lazy \
   --hybrid-cache-checkpoints-level 2 \
+  --linear-attn-prefill-backend triton \
+  --linear-attn-decode-backend triton \
+  --mamba-ssm-dtype float32 \
   --weight-loader-prefetch-checkpoints \
   --model-loader-extra-config '{"enable_multithread_load": true}' \
   --reasoning-parser kimi_k3 \

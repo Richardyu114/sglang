@@ -18,6 +18,10 @@ def apply_kimi_k31_rocm_env_defaults() -> None:
         os.environ.setdefault("AITER_OPUS_STAGE2_FP8", "0")
         # the same experts as AITER's biased top-k, in under half its time
         os.environ.setdefault("SGLANG_K3_RADIX4_TOPK", "1")
+    elif get_platform().is_gfx942:
+        # AITER's all-gather stops at 2 MiB a rank, not 64 MiB: on 8 x MI325X RCCL is
+        # faster from 3 MB up. Capped, not off: the decode graphs capture AITER's.
+        os.environ.setdefault("AITER_CUSTOM_AG_MAX_SIZE", "2097152")
     if "AITER_CONFIG_GEMM_BF16" not in os.environ:
         from sglang.srt.utils.aiter_tuned_tables import GEMM_BF16, install_intree_table
 

@@ -9,7 +9,10 @@ from sglang.srt.utils import is_cpu, is_cuda, is_hip, is_npu, is_xpu
 
 _is_hip = is_hip()
 if _is_hip:
-    from sglang.kernels.ops.attention.linear import kda_gfx950_prefill
+    from sglang.kernels.ops.attention.linear import (
+        kda_gfx942_prefill,
+        kda_gfx950_prefill,
+    )
 
 if not is_cpu():
     from sglang.kernels.ops.attention.fla.fused_recurrent import (
@@ -241,8 +244,9 @@ class TritonKDAKernel(LinearAttnKernelBase):
         return_intermediate_states: bool = False,
         **kwargs,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
-        if _is_hip:
-            out = kda_gfx950_prefill.extend(
+        # Each ROCm kernel returns None for an arch or a batch it does not cover.
+        for hip_prefill in (kda_gfx950_prefill, kda_gfx942_prefill) if _is_hip else ():
+            out = hip_prefill.extend(
                 q,
                 k,
                 v,

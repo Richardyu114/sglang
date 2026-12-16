@@ -21,11 +21,38 @@ the kernel measurements.
 ### gfx942
 
 ```bash
-docker run -it --name kimi-k31-gfx942 --ipc=host --network=host --privileged --security-opt seccomp=unconfined --cap-add=CAP_SYS_ADMIN --cap-add=SYS_PTRACE --device=/dev/kfd --device=/dev/dri --device=/dev/mem --entrypoint /bin/bash -v /path/to/workspace:/workspace -v /path/to/models:/models rocm/sgl-dev:v0.5.23-rocm10-mi30x-20261130
+docker run -it --name kimi-k31-gfx942 --ipc=host --network=host --privileged --security-opt seccomp=unconfined --cap-add=CAP_SYS_ADMIN --cap-add=SYS_PTRACE --device=/dev/kfd --device=/dev/dri --device=/dev/mem --entrypoint /bin/bash -v /path/to/workspace:/workspace -v /path/to/models:/models -v /var/run/docker.sock:/var/run/docker.sock -v /usr/bin/docker:/usr/bin/docker rocm/sgl-dev:v0.5.23-rocm10-mi30x-20261130
 ```
 
 The image has ROCm 10.0.0, torch 2.11.0 and triton 3.8.0. Everything below runs
 inside the container and expects the checkpoint at `/models/Kimi-K3.1-Pro`.
+The last two `-v` mounts give the container the docker of the host. Only the
+DeepSWE test of section 4 uses it; without that test they can be left out.
+
+### Host settings for the DeepSWE test (optional)
+
+Only the DeepSWE test of section 4 needs these. It starts a container per
+task on the docker of the host.
+
+- The two `docker` mounts of the `docker run` above.
+- More inotify instances: on the default of 128 the tests of some tasks fail
+  with `EMFILE`. It is a setting of the host kernel, which a reboot of the
+  host resets. Before a DeepSWE run:
+
+  ```bash
+  echo 8192 > /proc/sys/fs/inotify/max_user_instances
+  ```
+
+- More open files in the task containers: the tests of one task stop at the
+  1024 that the docker of this host starts a container with. Before a
+  DeepSWE run, once EvalScope is installed (section 2):
+
+  ```bash
+  sed -i 's/main: {}/main: {ulimits: {nofile: {soft: 65536, hard: 524288}}}/' /workspace/evalscope-venv/lib/python3*/site-packages/pier/environments/docker/docker-compose-base.yaml
+  ```
+
+- Disk on the docker host: about 4 GB of images per running task.
+  `run_deepswe.sh` removes the images of the finished tasks.
 
 ## 2. Environment setup
 
@@ -112,8 +139,8 @@ python3 -m pip list | grep -E "^(sglang|sglang-kernel|amd-aiter|flydsl|pyhip) "
 python3 -c "import sglang, aiter, flydsl, pyhip.contrib.flydsl.a8w4; print(sglang.__version__, flydsl.__version__)"
 ```
 
-Expected, at the branch heads of 2026-12-09: sglang
-`0.0.0.dev22860+gaa9aca0b6.d<install date>`, sglang-kernel 0.4.11, amd-aiter
+Expected, at the branch heads of 2026-12-11: sglang
+`0.0.0.dev22864+g365809c7a.d<install date>`, sglang-kernel 0.4.11, amd-aiter
 `0.1.1.dev4824+g3e84e1616`, flydsl 0.5.5 and pyhip `1.0.1.dev449+g308233811`.
 The development versions end in the commit they were built from. The second
 command prints the sglang and FlyDSL versions, and fails if the pyhip package
@@ -144,7 +171,7 @@ cd /workspace/sglang/evaluation/kimi-k3.1-pro
 The defaults are all 8 GPUs, TP8, the full model and W4A8 experts. The server
 stays in the foreground and copies its log to `logs/`; send requests from a
 second shell. It is up when it logs `The server is fired up and ready to roll!`.
-The first start takes about 20 minutes, because AITER and FlyDSL build their
+The first start takes about 18 minutes, because AITER and FlyDSL build their
 kernels while the decode graphs are captured; a later start takes about 4. The
 settings are environment variables:
 
@@ -168,6 +195,12 @@ AITER lays the expert weights out at load for one of its two kernel sets, so
   take 0.8 to 1.5 ms less of a decode step at 1 to 3 running requests. From 4
   running requests the two are within 0.5 ms of each other.
 
+One more variable is set by SGLang itself, for this model on gfx942:
+`AITER_CUSTOM_AG_MAX_SIZE=2097152`, the largest all-gather, in bytes per rank,
+that AITER runs. RCCL runs the larger ones, which at 8 ranks it does in less
+time ([enablement record](kimi-k3.1-pro-enablement.md), section 9.4). A value
+exported before the launch takes its place.
+
 SGLang refuses `/start_profile` and `/stop_profile` on a server without an
 admin key, so the launcher sets one. With a key, `/flush_cache` answers 401
 without it. The `utils/` scripts that flush the cache send it. SGLang's own
@@ -190,7 +223,7 @@ What limits a benchmark:
 - Running requests: 50, which is what the 150 KDA state slots allow at 3 slots
   per running request. SGLang lowers a larger `--max-running-requests` to 50
   with a warning.
-- The KV cache: 1,227,968 tokens (memory budget below), enough for 8 requests
+- The KV cache: 1,221,568 tokens (memory budget below), enough for 8 requests
   of 128K input and 2K output tokens at once. Requests that do not fit wait in
   the queue.
 - Cached prefixes: a state slot that a running request holds cannot keep a
@@ -212,6 +245,11 @@ below for the last two).
 It also spells out `--page-size 64` and `--hybrid-cache-checkpoints-level 2`,
 the values SGLang takes for this model without the flags, because the prefix
 cache follows from them.
+`--linear-attn-prefill-backend triton` and `--linear-attn-decode-backend triton`
+are placeholders: `triton` is what SGLang takes without them, and on gfx942 that
+backend runs AITER's FlashKDA for prefill and the fused HIP kernel for decode.
+`--mamba-ssm-dtype float32` is likewise what SGLang takes without the flag,
+spelled out because both of those kernels take an FP32 KDA state only.
 
 ### What to read in the server log
 
@@ -221,16 +259,18 @@ Check these lines, in the order they appear. The log's GB are GiB.
 |:---|:---|
 | `Setting KV cache dtype to fp8_e4m3 for Kimi-K3.1.` | the KV cache is FP8: SGLang sets it for this model and rejects any other `--kv-cache-dtype` |
 | `[AR] Using AiterCustomAllreduce (AMD default)` | all-reduce runs on AITER for buffers up to 64 MiB, on RCCL above |
+| `[aiter] Custom allreduce rank 0: ... cutoffs AR 67108864 (...), AG 2097152, RS 67108864 (...) bytes.` | the size up to which AITER runs each collective. `AG 2097152`: the all-gathers of a prefill, above 2 MiB per rank, run on RCCL |
 | `Load weight begin. avail mem=...` | 248.5 to 249.0 GB, of the 256 GB of an MI325X |
-| `Load weight end. ... mem usage=...` | weights per GPU: 195.89 GB |
+| `Load weight end. ... mem usage=...` | weights per GPU: 195.99 GB |
 | `Mamba Cache is allocated. ... conv_state size: ..., ssm_state size: ...` | the KDA state pool: 0.27 GB and 7.63 GB for the launcher's 150 slots |
-| `KV Cache is allocated. dtype: torch.float8_e4m3fnuz, #tokens: ...` | the token capacity of the KV cache: 1227968 tokens in 19.43 GB |
-| `KDA kernel dispatcher: decode=TritonKDAKernel, ...` | KDA runs the Triton kernels |
+| `KV Cache is allocated. dtype: torch.float8_e4m3fnuz, #tokens: ...` | the token capacity of the KV cache: 1221568 tokens in 19.33 GB |
+| `KDA kernel dispatcher: decode=TritonKDAKernel, ...` | the KDA backend. On gfx942 its prefill runs AITER's FlashKDA (the next line) and its decode runs SGLang's fused HIP kernel, which has no log line of its own |
+| `KDA prefill runs AITER's FlashKDA (gfx942).` | every prefill batch runs KDA on AITER's FlashKDA kernels, which are compiled at this point. A warning in its place means the AITER checkout does not have them, and prefill runs the slower Triton `chunk_kda` kernels |
 | `[dense-decode] DSA dual-graph enabled` | DSA decode has its dense and its sparse graph |
 | `[aiter] [fused_moe] using pyhip a8w4_moe '...' for ('gfx942', 3584, 384, 896, 16, 'situv2')` | W4A8 experts on AITER's pyhip backend. Once per rank for each kernel config, at the first expert call that uses it |
 | `[aiter] import [module_deepgemm_opus] under ...` | the BF16 GEMM rows for this model are in use: AITER loaded the kernels they name |
-| `Capture target decode CUDA graph end. bs=[1, 2, 4, 8, 12, 16, 24, 32, 40, 48, 50], ... mem usage=...` | the decode graphs for up to 50 running requests, and the memory they took: 0.83 GB |
-| `max_total_num_tokens=1227968, ..., max_running_requests=50, context_len=1048576, ...` | the KV cache capacity in tokens and the limit on running requests |
+| `Capture target decode CUDA graph end. bs=[1, 2, 4, 8, 12, 16, 24, 32, 40, 48, 50], ... mem usage=...` | the decode graphs for up to 50 running requests, and the memory they took: 0.82 GB |
+| `max_total_num_tokens=1221568, ..., max_running_requests=50, context_len=1048576, ...` | the KV cache capacity in tokens and the limit on running requests |
 | `DSA indexer: prefill logits/top-k rows split across attn-TP (tp=8) for extends of at least 1024 rows` | each rank scores its share of a prefill's rows in the DSA indexer, an eighth of the scoring work. Logged after startup, once per rank, at the first prefill batch of 1024 tokens or more with a sequence longer than 2048 tokens |
 
 With `AITER_USE_PYHIP_A8W4_MOE=0` the `fused_moe` line is absent and AITER
@@ -256,32 +296,32 @@ memory; the others have up to 0.4 GB more.
 |:---|---:|
 | HBM of an MI325X, [AMD's specification](https://www.amd.com/en/products/accelerators/instinct/mi300/mi325x.html) | 256 |
 | Available when the weight load begins | 248.5 |
-| Weights | 195.9 |
+| Weights | 196.0 |
 | Kept outside weights and pools by `--mem-fraction-static 0.90` | 24.9 |
 | KDA state pool, 150 slots | 7.9 |
-| KV cache | 19.4 |
+| KV cache | 19.3 |
 
 The fraction applies to the memory available when the weight load begins: 0.10
 of 248.5 GB stay outside the weights and the pools, for activations and graphs.
 The KV cache costs 17 KB per token, 708 bytes for each of the 24 DSA layers, so
-its 19.43 GB hold 1,227,968 tokens (`max_total_num_tokens`), shared by all
+its 19.33 GB hold 1,221,568 tokens (`max_total_num_tokens`), shared by all
 requests and the prefix cache. Each 0.01 of the fraction moves 2.5 GB, about
 0.16 M tokens, between that room and the KV cache; `EXTRA_ARGS` changes it.
-With the recipe's 0.85 the cache holds 440,960 tokens, 3 requests of 128K.
+With the recipe's 0.85 the cache holds about 0.43 M tokens, 3 requests of 128K.
 
-Of the 24.9 GB kept outside, the decode graphs take 0.83 GB. With 8 requests of
-128K input and 2K output tokens running at once, `rocm-smi` showed 10.2 GB per
-GPU still free at the peak; that reading counts the blocks torch keeps cached
-as used.
+Of the 24.9 GB kept outside, the decode graphs take 0.82 GB. In the 128K
+groups of the performance test, the driver's counters of the fullest GPU, read
+every second, showed about 10 GB free most of the time and 6.8 GB at the
+lowest reading; they count the blocks torch keeps cached as used.
 
-That run did not have the reserve. `SGLANG_ROCM_RUNTIME_RESERVE_GB=10` caps
-what torch holds on a GPU, in use and cached together, at 245.98 GB, 10 GB
-less than the HBM; with the launcher's `garbage_collection_threshold:0.95`,
-torch then returns cached blocks to the driver once it holds more than
-233.7 GB. The reserve takes no memory by itself and does not change the pool
-sizes above. What it keeps free is for the ROCm runtime and RCCL, whose
-allocations do not go through torch. The row split of the DSA indexer needs
-it: without it, concurrent long prompts abort the server (Troubleshooting).
+The launcher's `SGLANG_ROCM_RUNTIME_RESERVE_GB=10` caps what torch holds on a
+GPU, in use and cached together, at 245.98 GB, 10 GB less than the HBM; with
+the launcher's `garbage_collection_threshold:0.95`, torch then returns cached
+blocks to the driver once it holds more than 233.7 GB. The reserve takes no
+memory by itself and does not change the pool sizes above. What it keeps free
+is for the ROCm runtime and RCCL, whose allocations do not go through torch.
+The row split of the DSA indexer needs it: without it, concurrent long prompts
+abort the server (Troubleshooting).
 
 ## 4. Test the server
 
@@ -363,35 +403,88 @@ test_multimodal: 5/5 cases passed
 ```
 
 The script runs EvalScope (section 2) on the 198 multiple-choice questions of
-GPQA-Diamond, 16 at a time, with the model card's sampling: reasoning effort
+GPQA-Diamond, 32 at a time, with the model card's sampling: reasoning effort
 max, temperature 1.0 and top-p 0.95. The first run downloads the questions
 from ModelScope. `./run_gpqa.sh --limit 8` answers only the first 8, to check
 the setup.
 
 EvalScope ends with its `Overall report table` and `Overall perf table`.
-Expected, at the branch heads of 2026-12-09:
+Expected, from the run of 2026-12-14 (the table prints the score as `95%`; the
+report file has 0.9495):
 
 | Model | Dataset | Metric | Subset | Num | Correct | Score |
 |:---|:---|:---|:---|---:|---:|---:|
-| Kimi-K3.1-Pro | GPQA-Diamond | Accuracy | default | 198 | 187 | 94.4% |
+| Kimi-K3.1-Pro | GPQA-Diamond | Accuracy | default | 198 | 188 | 94.9% |
 
 | Model | Dataset | Num | Avg Lat | Avg TTFT | Avg TPOT | Avg Thpt | Avg In | Avg Out |
 |:---|:---|---:|---:|---:|---:|---:|---:|---:|
-| Kimi-K3.1-Pro | GPQA-Diamond | 198 | 198.831 s | 677.1 ms | 34.1 ms | 30.47 tok/s | 344 | 6058 |
+| Kimi-K3.1-Pro | GPQA-Diamond | 198 | 225.643 s | 583.3 ms | 39.6 ms | 26.79 tok/s | 344 | 6045 |
 
-The official score is 94.2. With 198 questions sampled at temperature 1.0,
-the score of one run moves by about 1.7 points (one standard deviation).
-
-The run took 63 minutes 37 seconds, for 1.2 M generated tokens. Half of the
-answers are shorter than 2,400 tokens, but six were longer than 32,000 and
-the longest was 118,706 tokens, 55 minutes on its own request. The server
-decoded 16 requests at a time for the first 35 minutes; the rest was the tail
-of those long answers. The duration therefore follows the longest answer and
-changes from run to run.
+The official score is 94.2. The run took 43 minutes 16 seconds, for 1.2 M generated tokens. Half of the
+answers are shorter than 2,400 tokens, but eight were longer than 32,000 and
+the longest was 64,175 tokens. No answer was cut off at `max_tokens`. The
+duration follows the longest answers and changes from run to run.
 
 EvalScope writes the files of a run to `logs/gpqa/<timestamp>/`: the answers
 with their reasoning in `predictions/`, the score of each question in
 `reviews/`, and the report in `reports/`.
+
+### DeepSWE
+
+The test needs the host settings of section 1. In the container, before the
+run:
+
+```bash
+# The docker compose plugin, once per container
+mkdir -p /usr/local/lib/docker/cli-plugins
+curl -fL -o /usr/local/lib/docker/cli-plugins/docker-compose https://github.com/docker/compose/releases/download/v5.7.2/docker-compose-linux-x86_64
+chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+docker compose version
+# /workspace under the path it has on the docker host (section 1); repeat it
+# after a restart of the container
+mkdir -p /path/to/workspace
+mount --bind /workspace /path/to/workspace
+```
+
+Then:
+
+```bash
+# The server on port 80: the task containers reach ports 80 and 443 only
+PORT=80 ./launch_tp8_server.sh
+# In a second shell, from this directory under its path on the docker host
+cd /path/to/workspace/sglang/evaluation/kimi-k3.1-pro
+./run_deepswe.sh
+```
+
+The script runs EvalScope's `deep_swe` benchmark: the 113 tasks of
+[DeepSWE](https://github.com/datacurve-ai/deep-swe) v1.1, 8 at a time, with
+[mini-swe-agent](https://github.com/SWE-agent/mini-swe-agent) 2.4.6 as the
+agent and the model card's sampling (reasoning effort max, temperature 1.0,
+top-p 0.95). A task counts when all of its hidden tests pass.
+
+- `./run_deepswe.sh --limit 2` runs 2 tasks, to check the setup.
+- `CONCURRENCY` changes the 8.
+- `API_URL` changes the address at which the task containers call the
+  server: `http://172.17.0.1/v1`, the docker bridge of the host.
+
+EvalScope ends with its `Overall report table`. The run of 2026-12-14, on a
+fresh install:
+
+| Tasks with a result | Passed | Score |
+|---:|---:|---:|
+| 110 | 86 | 78.2% |
+
+The score is that of one run, which took 7 h 28 min. Three tasks ended
+without a result and are left out of it (`score computed from 110/113
+successful samples; 3 errored`): the registry refused the pull of their
+images (`toomanyrequests: Rate exceeded`). With the three counted as failed,
+the score is 86 / 113 = 76.1%. The model card's 75.5 was measured with
+Claude Code as the agent.
+
+The files of a run are in `logs/deepswe/<timestamp>/`: the report in
+`reports/`, and in `deep_swe_jobs/<task>/<trial>/` the agent's trajectory
+(`agent/`), its patch (`artifacts/`) and the output of the tests
+(`verifier/`).
 
 ### Performance
 
@@ -426,48 +519,50 @@ sampling, and every request generates exactly OSL tokens. `REQUESTS`,
 
 The warmup and the two requests ahead of a group are not measured. The run
 ends by printing `logs/perf/<time>/summary.csv`, one row per group; the
-benchmark's result and output of every run are in `bench/` next to it.
-
-> test with `numa_balancing=1`, will update it soon.
+benchmark's result and output of every run are in `bench/` next to it. It also
+reads the server's log (the newest `logs/server_tp8_*.log`, or `SERVER_LOG`)
+and lists in `late_compiles.txt` the groups during which the server compiled a
+Triton kernel: such a compile stalls the requests in flight, and the group's
+row includes the stall.
 
 | ISL/OSL | Target cache | Actual cache | TTFT mean (s) | TTFT P90 (s) | TPOT mean (ms) | TPOT P90 (ms) | TPOT P99 (ms) | Output tok/s | Total tok/s |
 |:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 32K/512 | 0% | 0.2% | 8.04 | 8.89 | 70.9 | 75.8 | 76.8 | 91.8 | 5981.3 |
-| 32K/512 | 30% | 30.0% | 5.32 | 6.34 | 57.7 | 60.3 | 60.6 | 116.8 | 7610.4 |
-| 32K/512 | 60% | 60.0% | 2.57 | 3.91 | 45.5 | 47.2 | 47.2 | 157.6 | 10270.3 |
-| 32K/512 | 90% | 89.8% | 1.51 | 2.83 | 31.0 | 32.7 | 32.8 | 233.9 | 15243.0 |
-| 32K/1K | 0% | 0.2% | 8.05 | 8.89 | 49.0 | 51.4 | 51.9 | 140.0 | 4630.9 |
-| 32K/1K | 30% | 30.0% | 5.33 | 6.36 | 42.4 | 43.7 | 43.8 | 167.4 | 5539.2 |
-| 32K/1K | 60% | 60.0% | 2.58 | 4.17 | 36.3 | 37.1 | 37.2 | 205.4 | 6795.5 |
-| 32K/1K | 90% | 89.8% | 1.32 | 2.83 | 29.2 | 29.9 | 30.0 | 261.6 | 8654.8 |
-| 32K/2K | 0% | 0.2% | 8.06 | 8.95 | 38.1 | 39.3 | 39.6 | 189.7 | 3232.9 |
-| 32K/2K | 30% | 30.0% | 5.44 | 6.34 | 34.7 | 35.5 | 35.8 | 213.3 | 3634.7 |
-| 32K/2K | 60% | 60.0% | 2.57 | 3.90 | 31.7 | 32.2 | 32.2 | 242.1 | 4125.4 |
-| 32K/2K | 90% | 89.8% | 1.48 | 2.82 | 28.1 | 28.5 | 28.6 | 277.0 | 4721.3 |
-| 64K/512 | 0% | 0.1% | 15.29 | 17.43 | 123.5 | 133.5 | 133.7 | 51.8 | 6690.2 |
-| 64K/512 | 30% | 30.0% | 9.51 | 11.98 | 97.1 | 102.3 | 102.4 | 68.7 | 8875.9 |
-| 64K/512 | 60% | 60.0% | 6.18 | 8.43 | 67.2 | 71.4 | 71.6 | 100.2 | 12942.6 |
-| 64K/512 | 90% | 89.9% | 2.04 | 4.30 | 36.9 | 38.7 | 38.7 | 194.1 | 25070.5 |
-| 64K/1K | 0% | 0.1% | 15.28 | 17.53 | 75.3 | 79.9 | 80.2 | 88.0 | 5728.2 |
-| 64K/1K | 30% | 30.0% | 9.51 | 11.93 | 62.2 | 64.8 | 64.9 | 111.2 | 7239.0 |
-| 64K/1K | 60% | 60.0% | 6.18 | 8.44 | 47.3 | 49.4 | 49.5 | 149.2 | 9708.8 |
-| 64K/1K | 90% | 89.9% | 2.10 | 3.74 | 32.1 | 33.1 | 33.1 | 233.3 | 15185.4 |
-| 64K/2K | 0% | 0.1% | 15.13 | 16.78 | 51.3 | 53.4 | 53.7 | 135.6 | 4482.2 |
-| 64K/2K | 30% | 30.0% | 9.51 | 11.91 | 44.8 | 46.1 | 46.1 | 161.2 | 5325.7 |
-| 64K/2K | 60% | 60.0% | 6.19 | 8.47 | 37.3 | 38.5 | 38.5 | 197.5 | 6524.6 |
-| 64K/2K | 90% | 89.9% | 2.06 | 3.58 | 29.7 | 30.2 | 30.2 | 260.0 | 8591.4 |
-| 128K/512 | 0% | 0.0% | 81.75 | 80.95 | 145.5 | 150.6 | 150.8 | 25.7 | 6621.8 |
-| 128K/512 | 30% | 30.0% | 39.74 | 36.85 | 152.7 | 160.1 | 160.3 | 34.4 | 8849.9 |
-| 128K/512 | 60% | 60.0% | 14.37 | 16.63 | 118.7 | 126.5 | 129.0 | 54.2 | 13940.4 |
-| 128K/512 | 90% | 90.0% | 3.48 | 5.50 | 52.1 | 54.3 | 54.4 | 135.4 | 34808.8 |
-| 128K/1K | 0% | 0.0% | 30.66 | 34.04 | 133.8 | 142.2 | 142.9 | 48.5 | 6261.2 |
-| 128K/1K | 30% | 30.0% | 21.58 | 25.76 | 105.5 | 111.6 | 111.6 | 62.8 | 8105.2 |
-| 128K/1K | 60% | 60.0% | 14.50 | 16.62 | 73.0 | 76.6 | 77.3 | 91.2 | 11778.2 |
-| 128K/1K | 90% | 90.0% | 3.50 | 5.48 | 39.9 | 41.0 | 41.1 | 184.3 | 23788.0 |
-| 128K/2K | 0% | 0.0% | 30.98 | 35.54 | 81.0 | 85.5 | 86.0 | 82.7 | 5376.5 |
-| 128K/2K | 30% | 30.0% | 21.55 | 25.64 | 66.6 | 69.7 | 69.7 | 103.1 | 6704.5 |
-| 128K/2K | 60% | 60.0% | 14.28 | 15.83 | 50.5 | 52.2 | 52.4 | 138.5 | 9011.6 |
-| 128K/2K | 90% | 90.0% | 3.48 | 5.42 | 33.8 | 34.4 | 34.4 | 224.7 | 14617.9 |
+| 32K/512 | 0% | 0.2% | 6.95 | 7.65 | 62.8 | 66.9 | 67.6 | 104.1 | 6785.6 |
+| 32K/512 | 30% | 30.0% | 4.70 | 5.47 | 51.7 | 54.1 | 55.3 | 130.7 | 8515.2 |
+| 32K/512 | 60% | 60.0% | 2.20 | 3.36 | 41.3 | 42.7 | 42.8 | 174.5 | 11374.8 |
+| 32K/512 | 90% | 89.8% | 1.34 | 2.51 | 29.3 | 30.9 | 31.1 | 248.1 | 16171.2 |
+| 32K/1K | 0% | 0.2% | 6.93 | 9.17 | 45.1 | 49.2 | 50.6 | 153.4 | 5074.7 |
+| 32K/1K | 30% | 30.0% | 4.59 | 5.43 | 38.8 | 39.9 | 40.1 | 184.0 | 6088.7 |
+| 32K/1K | 60% | 60.0% | 2.18 | 3.29 | 33.6 | 34.3 | 34.4 | 223.1 | 7381.3 |
+| 32K/1K | 90% | 89.8% | 1.31 | 2.55 | 27.6 | 28.4 | 28.4 | 275.9 | 9127.6 |
+| 32K/2K | 0% | 0.2% | 7.04 | 10.26 | 35.5 | 36.6 | 38.1 | 204.6 | 3487.0 |
+| 32K/2K | 30% | 30.0% | 4.67 | 5.46 | 32.4 | 33.2 | 33.3 | 230.2 | 3922.6 |
+| 32K/2K | 60% | 60.0% | 2.19 | 3.34 | 29.8 | 30.2 | 30.2 | 259.0 | 4414.1 |
+| 32K/2K | 90% | 89.8% | 1.32 | 2.74 | 26.8 | 27.3 | 27.3 | 291.1 | 4961.3 |
+| 64K/512 | 0% | 0.1% | 12.63 | 14.65 | 104.0 | 114.9 | 117.6 | 61.7 | 7967.1 |
+| 64K/512 | 30% | 30.0% | 7.85 | 9.98 | 81.0 | 85.1 | 85.2 | 82.4 | 10637.3 |
+| 64K/512 | 60% | 60.0% | 4.82 | 7.44 | 57.2 | 60.2 | 60.2 | 119.2 | 15396.8 |
+| 64K/512 | 90% | 89.9% | 1.75 | 3.14 | 33.6 | 35.1 | 35.1 | 214.2 | 27673.5 |
+| 64K/1K | 0% | 0.1% | 12.54 | 15.32 | 65.2 | 68.7 | 71.6 | 102.4 | 6666.0 |
+| 64K/1K | 30% | 30.0% | 7.73 | 9.62 | 53.5 | 55.6 | 55.7 | 130.1 | 8466.8 |
+| 64K/1K | 60% | 60.0% | 4.88 | 6.84 | 41.6 | 43.2 | 43.2 | 171.5 | 11161.9 |
+| 64K/1K | 90% | 89.9% | 1.72 | 3.13 | 29.9 | 30.7 | 30.7 | 252.4 | 16426.5 |
+| 64K/2K | 0% | 0.1% | 12.62 | 14.67 | 45.7 | 48.4 | 49.0 | 153.5 | 5072.6 |
+| 64K/2K | 30% | 30.0% | 7.75 | 9.72 | 39.9 | 40.9 | 40.9 | 182.4 | 6026.4 |
+| 64K/2K | 60% | 60.0% | 4.86 | 6.76 | 33.9 | 34.7 | 34.7 | 219.7 | 7259.3 |
+| 64K/2K | 90% | 89.9% | 1.69 | 3.45 | 28.0 | 28.5 | 28.5 | 276.6 | 9139.7 |
+| 128K/512 | 0% | 0.0% | 63.98 | 63.64 | 113.9 | 117.8 | 118.0 | 32.9 | 8452.7 |
+| 128K/512 | 30% | 30.0% | 29.93 | 27.70 | 116.6 | 122.0 | 122.0 | 45.2 | 11619.5 |
+| 128K/512 | 60% | 60.0% | 10.37 | 11.94 | 89.3 | 94.2 | 95.5 | 72.4 | 18629.0 |
+| 128K/512 | 90% | 90.0% | 2.47 | 4.02 | 42.8 | 44.2 | 44.3 | 167.2 | 42987.2 |
+| 128K/1K | 0% | 0.0% | 23.82 | 26.18 | 105.5 | 112.1 | 112.3 | 61.5 | 7944.6 |
+| 128K/1K | 30% | 30.0% | 16.25 | 19.11 | 82.2 | 86.7 | 86.7 | 80.8 | 10433.8 |
+| 128K/1K | 60% | 60.0% | 10.36 | 11.90 | 58.0 | 61.3 | 61.5 | 116.5 | 15041.7 |
+| 128K/1K | 90% | 90.0% | 2.44 | 3.79 | 34.6 | 35.3 | 35.4 | 215.6 | 27833.5 |
+| 128K/2K | 0% | 0.0% | 24.01 | 26.89 | 66.2 | 69.6 | 69.7 | 101.8 | 6623.0 |
+| 128K/2K | 30% | 30.0% | 16.13 | 19.89 | 54.5 | 56.7 | 56.7 | 127.3 | 8280.1 |
+| 128K/2K | 60% | 60.0% | 10.33 | 11.77 | 42.4 | 44.0 | 44.2 | 167.8 | 10914.2 |
+| 128K/2K | 90% | 90.0% | 2.46 | 3.93 | 30.6 | 31.0 | 31.0 | 251.1 | 16333.0 |
 
 TTFT is the time to the first chunk with text, reasoning included, and TPOT is
 (latency - TTFT) / (output tokens - 1), both taken at the client. The actual
@@ -476,29 +571,27 @@ groups most requests still take their first 64 tokens, which all prompts have
 in common, from the cache. `summary.csv` has the same columns, with the two
 cache columns named `目标 cache` and `实际 cache`.
 
-A fresh install still compiles a few Triton kernels at their first use after
-the server is up, and logs each as
-`Triton kernel '<name>' took <n> s to compile after serving started`. In the
-128K run they fell into the warmup and into the two requests ahead of the
-first group with a cache hit, except one: at 128K/2K with 0% cache the first
-prefill batch of 25 tokens stalled the server for 5 s of the group's 1586 s.
-The row includes it.
+The table is the default `./run_perf.sh` with NUMA balancing off, measured on
+2026-12-15. The 36 groups, with one warmup per ISL, took 5 hours 33
+minutes.
 
-The decode step takes 27 to 28 ms at 8 running requests, the median ITL of
+A fresh install still compiles a few Triton kernels at their first use after
+the server is up, and logs each one that takes a second or more as
+`Triton kernel '<name>' took <n> s to compile after serving started`. Each of
+the three server starts compiled kernels of the DSA sparse attention during
+its groups, 3.9 to 4.6 s each time. Five of these compiles fell into measured
+groups, and the rows include the stall: 32K/1K, 32K/2K, 64K/512, 64K/1K and
+64K/2K, each with 0% cache.
+
+The decode step takes 25.6 to 26.8 ms at 8 running requests, the median ITL of
 every group but one. TPOT is above it because the prefill chunks of the other
 requests run between a request's decode steps: fewer at a higher cache hit,
 and spread over more tokens at a longer output. At 128K/512 with 0% cache the
 prefill is the bottleneck: with `--prefill-decode-interval 16` the 512 tokens
 of a request last 32 prefill chunks, the prefill of four 128K prompts. Four of
-the 8 requests decode, at a median ITL of 24 ms, while one is in prefill and
+the 8 requests decode, at a median ITL of 23 ms, while one is in prefill and
 three wait in the queue, and TTFT includes the wait. Reference lines, not
 final: a TPOT mean of 50 ms and a TPOT P90 of 70 ms.
-
-These groups ran on the code before the DSA indexer's row split, the reserve
-and the row-sharded MoE tail
-([enablement record](kimi-k3.1-pro-enablement.md), sections 5.5 and 7.2).
-All three change the time of a long prefill only; the sweep has not been run
-with them.
 
 The benchmark's logs in `bench/` carry one
 `Calling super().encode with {'add_special_tokens': False}` warning per

@@ -298,7 +298,7 @@ for _mod, _fn, _backend, _device in [
         )
     )
 del _mod, _fn, _backend, _device
-# Called through ops.attention.kda_fused_decode_gfx950, which checks for gfx950.
+# Called through ops.attention.kda_fused_decode_gfx950, which checks the GPU arch.
 register_kernel(
     KernelSpec(
         op="attention.kda_decode_gfx950",

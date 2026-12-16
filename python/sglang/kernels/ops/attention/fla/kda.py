@@ -13,6 +13,7 @@ import triton
 import triton.language as tl
 from triton.language.extra import libdevice
 
+from sglang.kernels.arch import current_arch
 from sglang.kernels.ops.attention.fla.chunk_delta_h import chunk_gated_delta_rule_fwd_h
 from sglang.kernels.ops.attention.fla.chunk_intra import chunk_kda_fwd_intra
 from sglang.kernels.ops.attention.fla.cumsum import chunk_local_cumsum
@@ -28,6 +29,7 @@ from sglang.kernels.ops.attention.fla.op import exp, exp2, log
 from sglang.kernels.ops.attention.fla.utils import (
     autotune_cache_kwargs,
     check_shared_mem,
+    is_amd,
     is_intel,
     is_nvidia,
 )
@@ -602,6 +604,15 @@ _K3_RECOMPUTE_W_U_CONFIGS = {
     (9, 0): {"BK": 128, "BV": 128, "num_warps": 8, "num_stages": 2},
     (10, 3): {"BK": 64, "BV": 128, "num_warps": 8, "num_stages": 2},
 }
+# ROCm rows are keyed by gfx target and apply to every device of the arch,
+# at any head count; an arch without a row keeps the autotune.
+# A row skips the autotune's 36 candidates, about 35 s of compiles on a cold cache.
+# gfx942: the autotune pick on MI325X at 12 heads per rank (num_stages 2 to 4 tie);
+# chunk_kda takes the same time as autotuned (1486 us for one 16384-token sequence).
+# (fixme) Not measured on other gfx942 devices or at other head counts.
+_K3_RECOMPUTE_W_U_CONFIGS_HIP = {
+    "gfx942": {"BK": 128, "BV": 128, "num_warps": 4, "num_stages": 2},
+}
 
 
 @torch.inference_mode()
@@ -635,12 +646,12 @@ def _get_k3_recompute_w_u_config(
     V: int,
     BT: int,
 ) -> dict | None:
-    if (
-        not is_nvidia
-        or gk is None
-        or cu_seqlens is None
-        or (K, V, BT) != (128, 128, 64)
-    ):
+    # None keeps the autotuned kernel; a dict is launched as given, without tuning.
+    if gk is None or cu_seqlens is None or (K, V, BT) != (128, 128, 64):
+        return None
+    if is_amd:
+        return _K3_RECOMPUTE_W_U_CONFIGS_HIP.get(current_arch().hip.gcn_arch)
+    if not is_nvidia:
         return None
     return _K3_RECOMPUTE_W_U_CONFIGS.get(torch.cuda.get_device_capability(k.device))
 
@@ -665,6 +676,8 @@ def recompute_w_u_fwd(
     u = torch.empty_like(v)
     kg = torch.empty_like(k) if gk is not None else None
     static_config = _get_k3_recompute_w_u_config(k, gk, cu_seqlens, K, V, BT)
+    # The raw kernel gets BK / BV / num_warps / num_stages from static_config,
+    # the autotuned wrapper picks its own.
     kernel = (
         _recompute_w_u_fwd_kernel
         if static_config is not None

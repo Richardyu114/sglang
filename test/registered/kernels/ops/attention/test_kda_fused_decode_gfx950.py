@@ -10,11 +10,12 @@ from sglang.kernels.ops.attention.fla.fused_norm_gate import FusedRMSNormGated
 from sglang.kernels.ops.mamba.causal_conv1d_triton import causal_conv1d_update
 from sglang.srt.environ import envs
 from sglang.srt.layers.attention.linear.kernels.kda_triton import TritonKDAKernel
-from sglang.srt.utils import is_gfx95_supported
+from sglang.srt.utils import is_gfx95_supported, is_gfx942_supported
 from sglang.test.ci.ci_register import register_amd_ci
 from sglang.test.test_utils import CustomTestCase
 
 register_amd_ci(est_time=120, suite="base-b-test-1-gpu-small-amd-mi35x")
+register_amd_ci(est_time=120, suite="base-b-test-1-gpu-small-amd")
 
 H, D = 12, 128
 C = 3 * H * D
@@ -93,8 +94,8 @@ def _fused(inputs, out=None):
 
 
 @unittest.skipUnless(
-    torch.cuda.is_available() and is_gfx95_supported(),
-    "gfx950 KDA decode requires MI35x",
+    torch.cuda.is_available() and (is_gfx95_supported() or is_gfx942_supported()),
+    "gfx950 (MI35x) or gfx942 (MI300X/MI325X) only",
 )
 class TestGfx950KDAFusedDecode(CustomTestCase):
     @torch.inference_mode()

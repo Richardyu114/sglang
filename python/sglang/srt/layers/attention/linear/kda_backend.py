@@ -29,7 +29,7 @@ from sglang.srt.layers.attention.linear.utils import (
 from sglang.srt.layers.attention.mamba.mamba2_metadata import ForwardMetadata
 from sglang.srt.layers.radix_linear_attention import RadixLinearAttention
 from sglang.srt.utils import is_cpu, is_cuda, is_hip, is_npu
-from sglang.srt.utils.device import is_gfx95_supported
+from sglang.srt.utils.device import is_gfx95_supported, is_gfx942_supported
 from sglang.srt.utils.log_utils import rank0_log
 
 # KDA always uses the triton causal_conv1d_fn (no CUDA override).
@@ -554,6 +554,14 @@ class KDAAttnBackend(MambaAttnBackendBase):
 
             # Breakable prefill graphs capture the HIP extend; load it before capture.
             kda_gfx950_prefill.preload()
+        if is_gfx942_supported() and prefill_backend.is_triton():
+            from sglang.kernels.ops.attention.linear import kda_gfx942_prefill
+
+            # Compile the gfx942 prefill kernels before serving, not in the first prefill.
+            if kda_gfx942_prefill.preload(
+                ssm_states=self.state_pool.mamba_cache.temporal[0]
+            ):
+                rank0_log("KDA prefill runs AITER's FlashKDA (gfx942).")
         # Per-request row index into the speculative `intermediate_ssm` scratch,
         # used by the MTP / target_verify path (mirrors GDNAttnBackend). Sized
         # past the pool for attn_tp-padded warmup/MLP-sync batches (see helper).
@@ -830,7 +838,11 @@ class KDAAttnBackend(MambaAttnBackendBase):
         replayssm_g = layer_cache.replayssm_g
 
         deferred_f_b = bool(getattr(layer, "_k3_deferred_f_b", False))
-        if replayssm_d is None and deferred_f_b and is_gfx95_supported():
+        if (
+            replayssm_d is None
+            and deferred_f_b
+            and (is_gfx95_supported() or is_gfx942_supported())
+        ):
             fused_static = getattr(layer, "_k3_hip_fused_decode_args", None)
             fused_backend = getattr(layer, "_k3_hip_fused_decode_backend", "")
             fused_ops = getattr(layer, "_k3_hip_fused_decode_ops", None)

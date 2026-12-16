@@ -10,13 +10,19 @@
 
 | 仓库 | 版本 | 改动 |
 |:---|:---|:---|
-| [sglang](https://github.com/Richardyu114/sglang) | 分支 `kimi-k31-pro-gfx942`，基于 `v1.0.0` | `mxfp4.py`：gfx942 kernel 读取的专家权重布局、MI325X 上的 W4A8 专家；W4A8 的权重布局由 AITER 的 `shuffle_moe_a8w4_gfx942` 给出，SGLang 里没有 pyhip。`dsa_indexer.py`、`dsa_indexer_hip.py`：prefill 的 DSA indexer 打分改用 AITER 的 FlyDSL kernel（5.1 节）；打分和 top-k 按行拆分到各个 rank，`distributed/bootstrap_rocm.py` 是它需要的显存预留（5.5 节）。`kimi_k3.py`、`kimi_k3_amd/moe.py`、`layer_boundary/residual/attn_bank.py`：长 prefill 的 latent 上投影拆分到各个 rank，2048 到 4095 个 token 的调用按列，4096 个及以上按行（第 7 节）。`kimi_k3_amd/kimi_k31_bf16_tuned_gemm.csv`：decode batch 大小下五个 BF16 GEMM 在 MI325X 上的 kernel 行；`kimi_k3_amd/env_defaults.py`、`arg_groups/model_hook.py`：在 gfx942 上也把这张表交给 AITER（第 6 节）。以及本目录 |
-| [aiter](https://github.com/Richardyu114/aiter) | 分支 `kimi-k31-pro-gfx942`，基于 `v0.1.31.post1` | 把 pyhip 接成 gfx942 上 W4A8 专家的第二个 kernel 后端：安装依赖、加载时的权重布局入口、`fused_moe` 里的分发（3.3 节） |
+| [sglang](https://github.com/Richardyu114/sglang) | 分支 `kimi-k31-pro-gfx942`，基于 `v1.0.0` | `mxfp4.py`：gfx942 kernel 读取的专家权重布局、MI325X 上的 W4A8 专家；W4A8 的权重布局由 AITER 的 `shuffle_moe_a8w4_gfx942` 给出，SGLang 里没有 pyhip。`dsa_indexer.py`、`dsa_indexer_hip.py`：prefill 的 DSA indexer 打分改用 AITER 的 FlyDSL kernel（5.1 节）；打分和 top-k 按行拆分到各个 rank，`distributed/bootstrap_rocm.py` 是它需要的显存预留（5.5 节）。`kimi_k3.py`、`kimi_k3_amd/moe.py`、`layer_boundary/residual/attn_bank.py`：长 prefill 的 latent 上投影拆分到各个 rank，2048 到 4095 个 token 的调用按列，4096 个及以上按行（第 7 节）。`kimi_k3_amd/kimi_k31_bf16_tuned_gemm.csv`：decode batch 大小下五个 BF16 GEMM 在 MI325X 上的 kernel 行；`kimi_k3_amd/env_defaults.py`、`arg_groups/model_hook.py`：在 gfx942 上也把这张表交给 AITER（第 6 节）。`kda_gfx942_prefill.py`、`kda_triton.py`、`kda_backend.py`：KDA 的 prefill 在 gfx942 上改用 AITER 的 FlashKDA（10.2 节）。`kda_decode_gfx950.py`、`kda_fused_decode_gfx950.py`、`kda_backend.py`：KDA 的 decode 在 gfx942 上用融合的 HIP C++ kernel（10.3 节）。`kimi_k3.py`：256 个 token 以内的调用合并 KDA 的输入投影（10.4 节）。`fla/kda.py`、`dsa_indexer.py`、`env_defaults.py`、`runtime_context.py`：10.5 节的几处。以及本目录 |
+| [aiter](https://github.com/Richardyu114/aiter) | 分支 `kimi-k31-pro-gfx942`，基于 `v0.1.31.post1` | 把 pyhip 接成 gfx942 上 W4A8 专家的第二个 kernel 后端：安装依赖、加载时的权重布局入口、`fused_moe` 里的分发（3.3 节）。FlashKDA 在 gfx942 上的配置、分段门槛和 Triton 路径的 kernel 内快照（10.2 节） |
 | [pyhip](https://github.com/Richardyu114/pyhip) | 分支 `kimi-k31-pro-gfx942`，基于 `tingqli/pyhip` `xiaomi-355-opt` 的 `05142fb` | 它的 `a8w4` MoE kernel 支持本模型的分片宽度（3.3 节）。由 AITER 作为依赖安装，和 FlyDSL 一样 |
 
-下面的 kernel 数字都是 2026-12-07 到 2026-12-10 在一台空闲节点的一张 MI325X 上测的，
-环境是 ROCm 10.0.0、torch 2.11.0+rocm10.0.0 和 FlyDSL 0.5.5。写明来自裁剪 server 的
-数字是下表第三行那个 server 的读数。
+第 3 到 8 节的 kernel 数字都是 2026-12-07 到 2026-12-10 在一台空闲节点的一张 MI325X 上
+测的，环境是 ROCm 10.0.0、torch 2.11.0+rocm10.0.0 和 FlyDSL 0.5.5。写明来自裁剪 server 的
+数字是下表第三行那个 server 的读数。第 9 节和 5.3、5.4 节是 2026-12-11 测的，第 9 节在
+8 张卡上、用的是完整模型。第 10 节是 2026-12-14 测的；其中 10.6 节里 indexer 的行拆分和
+MoE 的按行分片这两项的对照是 2026-12-15 测的，5.5 和 7.2 节各引了自己那一项的数。第 11 节
+把 KDA 的工作按一条线汇总：
+`chunk_kda`、FlashKDA 的两版、预热的做法，以及和 GDN 的参考实现的对照。附录 A 是
+2026-12-15 的一次诊断：同一个 kernel 在 server 里比单独跑慢，原因是功耗上限下的降频和负载的
+轻重交替；第 3 到 8 节和第 11 节里单独跑 kernel 得到的绝对值都要带着它读。
 
 这些数字是什么、不是什么：
 
@@ -25,7 +31,7 @@
 | 单卡上、一个 TP8 rank 形状下的 kernel | 已测量；第 3 到 8 节 |
 | 单卡上 SGLang 的路由专家层，每种专家模式 | 已检查；3.7 节 |
 | SGLang 的改动在运行中的 server 里 | 每项改动都在一个裁剪过的 server 里跑过：只保留模型的前 12 层（5.5 节和 7.2 节是前 48 层），只用一部分 GPU。它能启动并生成（`smoke_test.py`），并通过 `check_logprobs.py` 和 `check_prefill_decode.py`。这个 server 不是实际部署：它的一个 rank 持有每个被拆分维度的八分之一以上，所以它覆盖的是 SGLang 的代码路径，而不是 TP8 rank 形状下的 kernel（第 6 节的五个 GEMM 形状它只有三个）。本文用到它的读数只有两处，都写明了：5.5 节的显存，和 7.2 节两种尾段的对照（TTFT 的相对差，以及一份 trace 里 collective 的耗时）。7.2 节另有一组在它用的那几张 GPU 之间、server 之外测的 all-gather 计时 |
-| 8 卡上的完整模型 | 跑过，结果在评测指南里：加载和显存、多模态检查、GPQA-Diamond，以及性能测试的全部 36 组。本文没有任何一项是 serving 层面的测量 |
+| 8 卡上的完整模型 | 跑过，正式结果在评测指南里：加载和显存、多模态检查、GPQA-Diamond、DeepSWE，以及性能测试的全部 36 组。本文第 9 节是 8 卡上的 trace 和 4 组快测：分支各项改动的前后对比，跑在热的 kernel 缓存上，不是正式数据；9.9 节是干净环境下的 36 组和之前那张表的对比。第 3 到 8 节没有 serving 层面的测量 |
 
 本文用到的脚本在本目录的 `utils/` 下，每个文件的开头写了用法。命令都从本目录
 运行：
@@ -36,17 +42,21 @@
 | `check_moe_layer.py` | 3.7 节：SGLang 的路由专家层对照 torch 参考实现 |
 | `test_aiter_moe_k31.py` | `check_moe_layer.py` 用它的参考实现；单独运行时，它把 SGLang 的权重准备抄在脚本里，直接调用 `aiter.fused_moe` |
 | `bench_mqa_logits.py` | 5.1 节：indexer 打分的两个 kernel |
+| `bench_sparse_mla.py` | 5.3、5.4 节：稀疏注意力，SGLang 的 Triton kernel 对照 AITER 的 Gluon kernel |
 | `bench_gemm_cold.py` | 第 6 节：冷权重上的 BF16 GEMM 计时 |
 | `check_gemm_graph.py` | 第 6 节：BF16 GEMM 的 kernel 行在 CUDA graph 重放下的检查 |
 | `bench_colsplit_tail.py` | 7.1 节：latent 上投影不拆和按列拆分的尾段 |
 | `bench_rowshard_tail.py` | 7.2 节：按行分片的读取和尾段，对照按列拆分 |
 | `bench_prefill_chunk.py` | 8.1 节：一个 prefill chunk 的 BF16 GEMM 和 KDA |
+| `bench_kda_prefill.py` | 10.2 节：KDA 的 prefill，SGLang 的 `chunk_kda` 对照 AITER 的 FlashKDA |
 | `smoke_test.py`、`check_prefill_decode.py`、`check_logprobs.py` | 对运行中的 server 的检查，上表里的裁剪 server 用的就是它们 |
 
-3.3 节的入口开销、3.5 和 3.6 节、5.2 到 5.4 节和 6.3 节的测量脚本不在仓库里；
+3.3 节的入口开销、3.5 和 3.6 节、5.2 节和 6.3 节的测量脚本不在仓库里；
 5.5 节和 7.2 节在裁剪 server 上开关两条路径用的 hook 和发请求的脚本也不在，
-7.2 节经 SGLang 给两种 all-gather 计时的脚本同样不在。
-第 6 节的 tuner 是 AITER 自己的 `csrc/gemm_a16w16/gemm_a16w16_tune.py`。
+7.2 节经 SGLang 给两种 all-gather 计时的脚本同样不在；第 9 节里不在仓库的脚本在用到的
+地方写明。第 6 节的 tuner 是 AITER 自己的 `csrc/gemm_a16w16/gemm_a16w16_tune.py`；
+9.4 节的 all-gather 和 9.7 节的 all-reduce 用的是 AITER 自己的测试；第 9 节的 trace 用评测
+指南的 `run_profile.sh` 录，快测用 `run_perf.sh` 跑。
 
 ## 1. 模型和 TP8 rank 的形状
 
@@ -129,17 +139,19 @@ torch。
 
 | 步骤 | 形状 | Prefill | Decode |
 |:---|:---|:---|:---|
-| 输入投影，q、k、v 和 g 合并 | `[T, 7168]` 乘 `[6144, 7168]`：q、k、v 各 12 个 head x 128，g `[T, 1536]` | hipBLASLt | hipBLASLt |
-| 门控投影 | `f_a` 和 `b` 合并：`[T, 7168]` 到 `[T, 144]`；`f_b`：`[T, 128]` 到 `[T, 1536]` | hipBLASLt | hipBLASLt |
-| 短卷积，kernel 大小 4 | q、k、v `[T, 4608]`；状态 `[slots, 3, 4608]` | Triton `_causal_conv1d_fwd_kernel` | Triton `_causal_conv1d_update_kernel` |
-| Delta rule | 递归状态 `[slots, 12, 128, 128]`，FP32 | `chunk_kda` 的 Triton kernel | Triton `fused_sigmoid_gating_delta_rule_update_kernel` |
-| 带门控的输出 norm | `[T, 12, 128]` | Triton `layer_norm_gated_fwd_kernel` | 相同 |
+| 输入投影，q、k、v 和 g 合并 | `[T, 7168]` 乘 `[6144, 7168]`：q、k、v 各 12 个 head x 128，g `[T, 1536]` | hipBLASLt；256 个 token 以内的调用同 decode | hipBLASLt，把 `f_a` 和 `b` 也并进来，一个 `[6288, 7168]` 的 GEMM（10.4 节） |
+| 门控投影 | `f_a` 和 `b` 合并：`[T, 7168]` 到 `[T, 144]`；`f_b`：`[T, 128]` 到 `[T, 1536]` | hipBLASLt | `f_a` 和 `b` 并在输入投影里；`f_b` 在融合的 decode kernel 里 |
+| 短卷积，kernel 大小 4 | q、k、v `[T, 4608]`；状态 `[slots, 3, 4608]` | Triton `_causal_conv1d_fwd_kernel` | 融合的 decode kernel；关掉它时是 Triton `_causal_conv1d_update_kernel` |
+| Delta rule | 递归状态 `[slots, 12, 128, 128]`，FP32 | AITER 的 FlashKDA（10.2 节）；它不覆盖的调用是 `chunk_kda` 的 Triton kernel | 融合的 decode kernel（10.3 节）；关掉它时是 Triton `fused_sigmoid_gating_delta_rule_update_kernel` |
+| 带门控的输出 norm | `[T, 12, 128]` | Triton `layer_norm_gated_fwd_kernel` | 融合的 decode kernel；关掉它时和 prefill 相同 |
 | 输出投影 | `[T, 1536]` 乘 `[7168, 1536]`，然后 all-reduce | hipBLASLt | 8 个 token 以内用 AITER opus |
 
 prefill 时 `chunk_kda` 依次是：`l2norm_fwd_kernel` 两次、
 `kda_gate_chunk_cumsum_vector_kernel`、`chunk_kda_fwd_kernel_intra_sub_chunk`、
 `chunk_kda_fwd_kernel_inter_solve_fused`、`_recompute_w_u_fwd_kernel`、
 `chunk_gated_delta_rule_fwd_kernel_h_blockdim64`、`chunk_gla_fwd_kernel_o`。
+FlashKDA 是 `_flash_kda_prepare_kernel`、`_flash_kda_segment_kernel` 和
+`_flash_kda_seg_scan_kernel`。
 
 ### DSA 层（93 层中的 24 层）
 
@@ -873,58 +885,88 @@ decode 的打分没有动，仍然是第 2 节表里的 Triton kernel。
 
 AITER 有一个做同样计算的 Gluon kernel，
 `aiter.ops.triton.attention.sparse_mla.sparse_mla_fwd`，SGLang
-在 gfx942 上不调用它。12 个 head，每个 token 2048 个位置，
-147K 个 token 的上下文的 FP8 KV 行，每次调用的 GPU 微秒数：
+在 gfx942 上不调用它。12 个 head，每个 token 2048 个位置，KV 池是 server 的大小
+（1,227,968 行 FP8，707 MB），一次调用读的是一个 128K 上下文里的行，每次调用的
+GPU 微秒数（`HIP_VISIBLE_DEVICES=0 python3 utils/bench_sparse_mla.py`，2026-12-11）：
 
-| Token 数 | SGLang Triton | AITER Gluon，FP8 点积 | Gluon / SGLang |
-|---:|---:|---:|---:|
-| 64 | 65.5 | 55.9 | 0.85 |
-| 256 | 354.4 | 165.8 | 0.47 |
-| 1024 | 353.1 | 581.2 | 1.65 |
-| 2048 | 665.1 | 1043.6 | 1.57 |
-| 4096 | 1287.9 | 2051.3 | 1.59 |
-| 8192 | 2414.8 | 4053.4 | 1.68 |
-| 16384 | 4733.6 | 8189.4 | 1.73 |
+| Token 数 | SGLang Triton | AITER Gluon，FP8 点积 | AITER Gluon，BF16 点积 | Gluon FP8 / SGLang |
+|---:|---:|---:|---:|---:|
+| 8 | 25.0 | 24.8 | 30.9 | 0.99 |
+| 64 | 61.2 | 68.1 | 62.3 | 1.11 |
+| 152 | 114.4 | 114.2 | 109.1 | 1.00 |
+| 256 | 356.2 | 190.6 | 205.2 | 0.54 |
+| 304 | 358.2 | 202.8 | 210.2 | 0.57 |
+| 1024 | 356.1 | 666.0 | 773.8 | 1.87 |
+| 4096 | 1291.7 | 2335.9 | 2544.7 | 1.81 |
+| 16384 | 4641.8 | 9075.8 | 9833.1 | 1.96 |
 
-- 从 1024 个 token 起，SGLang 的单遍 kernel 快 1.6 到 1.7 倍，而长 prefill 跑的
-  正是这些大小。它保留下来：每个 16384 个 token 的 chunk 4.7 ms，128K 输入的
-  24 层合计约 0.9 s。
-- 在 256 个 token 时，SGLang 选的是慢的那个：256 个 token 要 354 us，
-  而 1024 个是 353 us。153 到 304 个 token 的 prefill 调用在目标
+- 从 1024 个 token 起，SGLang 的单遍 kernel 快 1.8 到 2.0 倍，而长 prefill 跑的
+  正是这些大小。它保留下来：每个 16384 个 token 的 chunk 4.6 ms，128K 输入的
+  24 层合计约 0.9 s。8 卡 server 的 trace 里这个 kernel 在 16384 个 token 的 chunk 上
+  每次 4.8 ms（9.3 节）。
+- 152 个 token 以内两者持平。
+- 153 到 304 个 token 时，SGLang 选的是慢的那个：256 个 token 要 356 us，
+  和 1024 个 token 一样，Gluon kernel 是 191 us。这个大小的 prefill 调用在目标
   benchmark 里很少见，所以阈值没有动。
 
-### 5.4 Decode 的稀疏注意力：AITER 有更快的 kernel，未切换
+2026-12-15 补充：`_sparse_mla_fwd_split_dim_kernel` 在 server 里用的配置和上表的 bench 不是
+同一个（过程和数据在实验日志 41.4.1 和 41.4.2）。
+
+- 这个 kernel 带 Triton 的 autotune，key 里没有 batch 大小：一个进程里第一次调用时在 12 个
+  候选里选一次，之后所有大小都用选中的那个。上表的 bench 第一次走到它是 1024 个 token，选到
+  1 个 warp 的配置；server 里第一次是启动预热那个 356-token 的请求，选到 2 个 warp 的配置
+  （8 个 rank 的 trace 里这个 kernel 都是 block `[128, 1, 1]`）。
+- 356 个 token 时 2 个 warp 快，1024 个 token 以上 1 个 warp 快。所以上表 1024 个 token 以上
+  的数不是 server 实际所用配置的数；它和 trace 里的 4.8 ms 接近，是几个差别凑出来的（bench
+  不带负载、含入口的拷贝、索引是均匀随机的）。
+- 用一个临时补丁在 server 里量过（诊断启动，暖缓存，各一次；量完已撤掉，没有进代码）：
+  1024 个 token 以上换成 1 个 warp 的配置，16384 个 token 的 chunk 上 kernel 的中位从
+  4.85 ms 降到 3.57 ms（-26%，8 个 rank 一致），一个 16384-token 的 batch 少约 25 ms
+  （1.7%）；两个配置的输出逐位相同。要不要改、怎么改还没有定（10.8 节）。
+
+### 5.4 Decode 的稀疏注意力：保留 SGLang 的 Triton kernel
 
 一个 decode 步，每个 token 每层要从 KV cache 的各处读 2048 个 576 字节的 KV 行，
-所以这些行不在 GPU 的 cache 里。按这种情形测量（一个 8M 行的池，
-每次调用换另一批行），每次调用拼接 query，并带上 decode batch 需要的无效
-index 处理，GPU 微秒数，每个值是五次计时的中位数：
+所以这些行不在 GPU 的 cache 里。按这种情形测量：KV 池是 server 的大小
+（1,227,968 行，707 MB），每次调用换另一批行，拼接 query，并带上 decode batch 需要的
+无效 index 处理。每次调用的 GPU 微秒数，和 5.3 节是同一个脚本：
 
 | Token 数 | SGLang Triton | AITER Gluon，FP8 点积 | AITER Gluon，BF16 点积 |
 |---:|---:|---:|---:|
-| 1 | 52.2 | 34.1 | 37.2 |
-| 2 | 56.6 | 35.6 | 38.5 |
-| 4 | 53.2 | 37.3 | 39.8 |
-| 8 | 60.9 | 40.0 | 40.8 |
+| 1 | 17.9 | 25.5 | 30.6 |
+| 2 | 18.3 | 26.0 | 31.2 |
+| 4 | 19.1 | 26.4 | 31.9 |
+| 8 | 24.7 | 27.2 | 32.5 |
+| 16 | 32.6 | 27.8 | 34.7 |
+| 32 | 41.5 | 29.3 | 36.9 |
+| 50 | 61.4 | 68.6 | 63.5 |
 
-| 输出的 1 - 余弦 | SGLang Triton | Gluon，FP8 点积 | Gluon，BF16 点积 |
+| | SGLang Triton | Gluon，FP8 点积 | Gluon，BF16 点积 |
 |:---|---:|---:|---:|
-| 到 FP32 参考 | 7.3e-4 到 1.0e-3 | 6.5e-4 到 1.0e-3 | 2.6e-6 到 2.9e-6 |
-| 到 SGLang 的 decode kernel | 0 | 1.1e-3 到 2.7e-3 | 7.4e-4 到 1.0e-3 |
+| 输出到 FP32 参考的 1 - 余弦 | 4.7e-4 到 7.4e-4 | 5.3e-4 到 7.5e-4 | 2.6e-6 到 3.2e-6 |
 
-- 在冷的行上 Gluon kernel 快 1.3 到 1.6 倍：每个 DSA 层 13 到 21 us，
-  24 层合计每个 decode 步 0.3 到 0.5 ms。在已经在 cache 里的行上（一个小的池），
-  SGLang 的 kernel 更快，20 us 对 22 到 31 us，所以这个对比必须在冷的状态下做。
+- 1 到 8 个 token 时 SGLang 的 kernel 快：每层 17.9 到 24.7 us，Gluon 是 25.5 到
+  27.2 us。目标 benchmark 是 8 个并发，decode 的 batch 都在这一段。8 卡 server 的
+  trace 里这个 kernel 每次 16 us（9.3 节），和这里对得上。
+- 16 和 32 个 token 时 Gluon 的 FP8 模式快 4.8 到 12.2 us，24 层合计每个 decode 步
+  0.12 到 0.29 ms；50 个 token 时又是 SGLang 的快。
 - 用 BF16 点积时，它让 query 保持 BF16，并把 KV 行展宽，而 SGLang 的 kernel
-  和 FP8 模式是把 query 量化成 FP8。这样的输出离 FP32 参考近约 300 倍。
+  和 FP8 模式是把 query 量化成 FP8。这样的输出离 FP32 参考近两个数量级，
+  1 到 32 个 token 时每次调用比 FP8 模式慢 5 到 8 us。
 - 它从 CUDA graph 重放的结果和 eager 相同（差异低于 4e-16），index 全部无效的
-  token 得到的是零，和 SGLang 的 kernel 一样。
+  token 得到的是零，和 SGLang 的 kernel 一样（12-10 测的）。
 
-它没有启用。prefill 会继续用 SGLang 的 kernel（5.3 节），这样 decode 算注意力时
-对 query 的舍入就和 prefill 不一样，而收益最多是一个 decode 步的 0.5 ms。
-这个取舍应该在手头有完整模型的精度评测时再做。切换需要的东西不多：
-`DSABackend._forward_triton_decode` 里的一个 gfx942 分支，它把 query 的
-两部分拼接起来，把 index 表展平，并传入单位 `kv_scale`。
+**本节 12-10 的结论是反的，12-11 更正。** 当时为了让行是冷的，用了一个 8M 行的池
+（4.6 GB），得到的是 Gluon 快 1.3 到 1.6 倍。KV 行的张量超过 2 GiB 时，Triton 给
+SGLang 的 kernel 编的是另一个变体（单独测过：同样的调用从 17.8 us 变成 52.6 us），
+那张表比的是这个慢的变体。server 里每个 DSA 层的 KV 池是 707 MB，跑的是快的那个。
+要让行是冷的不需要那么大的池：707 MB 已经远大于 GPU 的 L2，每次调用换一批行就够了。
+
+所以它没有启用，也不再是待定的取舍：在这个部署跑的 batch 大小上它更慢。只有两种
+情况会改变这个结论：decode 的 batch 长期在 16 到 32 之间；或者一个 DSA 层的 KV 池
+超过 2 GiB（约 373 万行，是现在的 3 倍），那时 SGLang 的 kernel 会掉到慢的变体。
+切换需要的东西不多：`DSABackend._forward_triton_decode` 里的一个 gfx942 分支，它把
+query 的两部分拼接起来，把 index 表展平，并传入单位 `kv_scale`。
 
 ### 5.5 Prefill 的 indexer 按行拆分到各个 rank
 
@@ -942,52 +984,184 @@ rank 各自把一次 prefill 调用的每一个得分和每一个 top-k 都算�
   （提交 `ea93e2fcd0`）加进平台条件的，同一个 PR 还带来了 gfx950 自己的汇集方式和
   下面的显存预留。gfx942 不在条件里。
 - 只有设了 `tp_split_min_rows` 的模型才拆，现在只有本模型：`kimi_k3.py` 在 gfx950
-  上设 64，其他平台设 1024。一次调用的新 token 数不少于它才拆，所以 decode 不拆。
-- 行按工作量分，不按行数分。一行的代价和它的上下文长度成正比，
-  `_indexer_tp_split_bounds` 把行切成连续的 8 段，使每段的上下文长度之和相同。
-  靠前的行上下文短，所以 rank 0 分到的行最多。分界只在 CPU 上算，输入在各 rank 上
-  相同，所以各 rank 算出的分界相同。
-- 每个 rank 得到自己那段行的 top-k，`[行数, 2048]` 的 int32。一次 all-gather 把 8 段
-  按 rank 的顺序接起来，也就是按行的顺序；之后每个 rank 都有全部行的 top-k，后面的
-  稀疏注意力不变。
+  上设 64，其他平台设 1024。比的是这次 prefill 调用的行数，也就是批里所有请求的新
+  token 数之和；不少于它才拆。
+- **只有 prefill 拆，decode 不拆，和门槛的大小无关。** `_indexer_tp_split` 只在 prefill 的
+  `_get_topk_ragged` 里调用；decode 和 verify 走 `_get_topk_paged`，那里没有拆分。所以
+  gfx950 上的 64 指的是“新 token 不少于 64 个的 prefill 调用”，decode 的 batch 到了 64 也
+  不拆。
+- 行按工作量分，不按行数分。一行的代价是它要打分的 key 数：请求 `j` 已缓存 `P_j` 个
+  token，它的第 `i` 个新 token 要看 `P_j + i + 1` 个 key。`_indexer_tp_split_bounds` 把
+  批里的全部行按顺序排成一列，切成连续的 8 段，使每段的 key 数之和相同。没有 cache 的
+  prompt 靠前的行 key 少，所以 rank 0 分到的行最多；缓存的前缀很长时各段接近等长。分界
+  只在 CPU 上算，输入在各 rank 上相同，所以各 rank 算出的分界相同。
+- 每个 rank 得到自己那段行的 top-k，`[行数, 2048]` 的 int32，记的是 cache 的 slot 号。一次
+  all-gather 把 8 段按 rank 的顺序接起来，也就是按行的顺序；之后每个 rank 都有全部行的
+  top-k，后面的稀疏注意力不变。
+- 没有拆的部分，每个 rank 都在全部行上做：key 的计算和写入，query 的投影和量化，把这批
+  请求的 key 从 cache 里收拢成连续的一块。
+
+**各 rank 的 cache 是不是同一份。** 不是同一块显存，是内容相同的 8 份。8 个 rank 是 8 个
+进程、8 张卡，各有各的 pool。DSA 层有两个 cache，每个 rank 上都是完整的：
+
+| cache | 一个 token 占 | 什么时候写 | 谁读 |
+|:---|:---|:---|:---|
+| indexer 的 key | 132 字节：128 字节 FP8 的 key 加 4 字节的 scale | indexer 里，打分之前 | indexer 的打分 |
+| latent KV | 576 字节：512 字节 FP8 的 kv 加 64 字节的 rope | 取完 top-k 之后，稀疏注意力之前 | 稀疏注意力 |
+
+- 每个 rank 自己跑一个 scheduler，收到的是同一串请求，所以同一个 token 在 8 个 rank 上
+  分到的 slot 号相同。写进去的内容按构造也相同（同样的输入、权重和 kernel），没有逐位
+  比过。
+- 这是能拆的前提：任何一个 rank 都有全部的 key，可以给任何一行打分；top-k 记的是 slot 号，
+  汇集之后在每个 rank 上指向同一个 token。
+- 一次 prefill 调用里，cache 分“旧”和“新”两部分。旧的是这个请求已经缓存的 token，由更早的
+  调用写入：同一个 prompt 前面的 chunk，前缀相同的更早的请求，或者 decode。新的是这次
+  调用的 token，在这次调用里写入。新 token 也是它后面的行要看的位置，所以 key 要先写再
+  打分。
 
 <details>
-<summary>流程图：一次 prefill 调用里 indexer 的打分和 top-k，按行拆分到 8 个 rank</summary>
+<summary>流程图：一个 DSA 层的一次 prefill 调用，indexer 按行拆分到 8 个 rank</summary>
 
-图里的名字：`T` 是这次调用的新 token 数，也就是行数；`C` 是上下文长度，也就是每行
-要打分的位置数；`rows_r` 是 rank `r` 分到的行数，8 个 `rows_r` 加起来是 `T`。
+图里的名字：
+
+- 请求 `j` 有 `P_j` 个已缓存的 token（旧的）和 `E_j` 个这次调用的新 token。
+- `T` 是这次调用的行数，等于各请求的 `E_j` 之和；一行是一个新 token。
+- `K` 是这次调用的 key 数，等于各请求的 `P_j + E_j` 之和；一个 key 是一个 token 的位置。
+- `rows_r` 是 rank `r` 分到的行数，8 个 `rows_r` 加起来是 `T`。
+
+**图 1：每个 rank 手里的两个 cache，哪部分旧，哪部分新。**
 
 ```text
-        prefill call: T new tokens (rows), C cached positions (columns)
-                                   |
-     row bounds 0 = b_0 < b_1 < ... < b_8 = T, equal sums of context length
-        (_indexer_tp_split_bounds: host only, the same on every rank)
-                                   |
-        +---------------+----------+----------+---------------+
-        |               |                     |               |
-     rank 0          rank 1       ...      rank 6          rank 7
- rows b_0..b_1   rows b_1..b_2         rows b_6..b_7   rows b_7..b_8
-        |               |                     |               |
-    scores [rows_r, C] FP32        (flydsl_fp8_mqa_logits, section 5.1)
-        |               |                     |               |
-    top-k  [rows_r, 2048] int32         (coop_topk_kernel, section 5.2)
-        |               |                     |               |
-        +---------------+----------+----------+---------------+
-                                   |
-       all-gather, rank order = row order (RCCL all_gatherv on gfx942)
-                                   |
-           top-k [T, 2048] int32, complete and equal on every rank
-                                   |
-               sparse attention (section 5.3), unchanged
+One prefill call, one DSA layer. The scheduler of every rank built the same batch:
+
+  request j               = P_j cached tokens (old) + E_j new tokens
+  page table of request j = [ P_j old slots | E_j new slots ]
+
+Every rank holds both caches of this layer in full, with the same slot numbers on all 8:
+
+      index-K cache, 132 B per token            latent KV cache, 576 B per token
+      FP8 key [128] + scale                     FP8 kv [512] + rope [64]
+     +--------------------------------+        +--------------------------------+
+     | OLD: the P_j slots             |        | OLD: the P_j slots             |
+     |   written by earlier calls:    |        |   written by earlier calls     |
+     |   an earlier chunk of this     |        |                                |
+     |   prompt, a prompt with the    |        |                                |
+     |   same prefix, decode steps    |        |                                |
+     +--------------------------------+        +--------------------------------+
+     | NEW: the E_j slots             |        | NEW: the E_j slots             |
+     |   written in step 2,           |        |   written in step 10,          |
+     |   before the scoring           |        |   after the top-k              |
+     +--------------------------------+        +--------------------------------+
+```
+
+**图 2：流程。** 第 7、8 步按行拆分，其余每个 rank 都在全部行上做。
+
+```text
+x [T, 7168]: hidden states of the T new tokens, the same on the 8 ranks
+ |
+ |  1. projections                                               all T rows, every rank
+ |       q_lora [T, 1536]     kv [T, 512]     rope [T, 64]
+ |
+ |  ================================ indexer ================================
+ |  2. key      x -> k [T, 128], FP32 LayerNorm -> FP8 + scale   all T rows, every rank
+ |              -> index-K cache, the E_j new slots              = the NEW keys
+ |  3. query    q_lora -> q [T, 32, 128] FP8                     all T rows, every rank
+ |              x -> head weights w [T, 32]
+ |  4. gather   through each request's page table, read its      all K keys, every rank
+ |              P_j OLD + E_j NEW keys into one buffer:
+ |              keys [K, 128] FP8, scales [K]
+ |  5. range    row i of request j scores the keys of request j  host, same on every rank
+ |              up to itself: P_j + i + 1 columns
+ |  6. bounds   cut rows 0..T into 8 consecutive pieces with     host, same on every rank
+ |              equal sums of (P_j + i + 1):
+ |              0 = b_0 < b_1 < ... < b_8 = T
+ |
+ |        rank 0             rank 1                     rank 7
+ |   rows [b_0, b_1)    rows [b_1, b_2)      ...   rows [b_7, b_8)
+ |          |                  |                          |
+ |  7. logits [rows_r, K] FP32: each own row against the gathered keys
+ |          |                  |                          |     flydsl_fp8_mqa_logits,
+ |          |                  |                          |     at most 2 GiB at a time
+ |  8. top-k  [rows_r, 2048] int32: cache slots of the 2048 best keys of each row
+ |          |                  |                          |     coop_topk_kernel
+ |          +---------+--------+------------+-------------+
+ |                    |
+ |  9. all-gather     8 slots of max(rows_r) rows each; then the padding is dropped and
+ |                    the 8 pieces are joined in rank order, which is row order
+ |                    |
+ |             top-k [T, 2048] int32, one table, the same on every rank
+ |  ============================= end of indexer =============================
+ |
+ | 10. KV write  kv [T, 512] + rope [T, 64] -> FP8               all T rows, every rank
+ |               -> latent KV cache, the E_j new slots           = the NEW KV rows
+ | 11. sparse attention, the 12 heads of this rank               all T rows, every rank
+ |               row i reads the slots in top-k[i] from the latent KV cache:
+ |               OLD rows (cached) and NEW rows (written in step 10) alike
+ | 12. output projection -> all-reduce over the 8 ranks
+ v
+next layer
+```
+
+**图 3：行怎么切。**
+
+```text
+The logits of one request with P cached and E new tokens (K = P + E columns):
+
+            <------ P old keys ------><------ E new keys ------>
+  row 0     **************************#
+  row 1     **************************##               * old key      # new key
+  row 2     **************************###              row i scores P + i + 1 keys
+   ...
+  row E-1   **************************##########################
+
+  P = 0, E = 16384 (first chunk of a prompt without cache): a triangle. The early rows
+  are cheap, so rank 0 takes the most rows.
+      rank:    0     1     2     3     4     5     6     7
+      rows: 5792  2399  1841  1553  1367  1236  1137  1059
+
+  P = 115200, E = 12800 (128000 tokens, 90% cached): nearly a rectangle, nearly equal.
+      rows: 1676  1653  1630  1609  1587  1568  1547  1530
+
+Two requests in one call: rows and keys are laid out in request order, and a row only
+scores the keys of its own request.
+
+  request A: 7 cached + 3 new      request B: 2 cached + 2 new      T = 5, K = 10 + 4
+
+              keys of A    keys of B
+  A, row 0    ********--   ----
+  A, row 1    *********-   ----          * scored      - not scored
+  A, row 2    **********   ----
+  B, row 0    ----------   ***-
+  B, row 1    ----------   ****
+
+  The cut runs over all T rows in this order, so one rank's piece can hold rows of two
+  requests.
 ```
 
 </details>
+
+分界的例子，用 `_indexer_tp_split_bounds` 算的。slot 是汇集时每个 rank 送出的行数，等于行数
+最多的那个 rank 的行数：
+
+| 一次调用 | 行数 | key 数 | rank 0 到 7 的行数 | slot，行 |
+|:---|---:|---:|:---|---:|
+| 一个请求，没有 cache，第 1 个 chunk | 16384 | 16384 | 5792 / 2399 / 1841 / 1553 / 1367 / 1236 / 1137 / 1059 | 5792 |
+| 同一个请求，第 2 个 chunk | 16384 | 32768 | 2827 / 2462 / 2210 / 2022 / 1875 / 1756 / 1658 / 1574 | 2827 |
+| 同一个请求，第 8 个 chunk（128000 个 token 的最后一段） | 13312 | 128000 | 1747 / 1721 / 1697 / 1673 / 1650 / 1629 / 1607 / 1588 | 1747 |
+| 一个请求，128000 个 token，90% 命中 | 12800 | 128000 | 1676 / 1653 / 1630 / 1609 / 1587 / 1568 / 1547 / 1530 | 1676 |
+| 两个请求在同一次调用里：A 没有 cache、8192 个新 token；B 缓存 100000 个、8192 个新 token | 16384 | 116384 | 8961 / 1093 / 1082 / 1071 / 1060 / 1049 / 1039 / 1029 | 8961 |
+| 一个请求，缓存 64000 个、512 个新 token（1024 的门槛下不拆） | 512 | 64512 | 各 64 | 64 |
+
+- 第五行里 rank 0 拿到 A 的全部 8192 行和 B 的 769 行：A 的行便宜，要凑够八分之一的工作量
+  得多拿。
+- 得分矩阵是 `[rows_r, K]`，列数是整批的 key 数。第五行里 rank 0 的矩阵是 8961 x 116384 个
+  FP32，3.9 GiB，超过 2 GiB 的上限，所以分几段算。
 
 **在 gfx942 上打开它，改了三处。**
 
 | 改动 | 文件 | 作用 |
 |:---|:---|:---|
-| `_indexer_tp_split` 的平台条件加上 gfx942 | `dsa_indexer.py` | 行拆分在 gfx942 上生效。汇集走 CUDA 那条分支：RCCL 的 `all_gatherv`，各 rank 送出的行数可以不同 |
+| `_indexer_tp_split` 的平台条件加上 gfx942 | `dsa_indexer.py` | 行拆分在 gfx942 上生效。汇集和 gfx950 走同一条代码路径（`dsa_indexer_hip.tp_split_gather_topk`，每个 rank 一个等宽的 slot）；gfx942 上实际执行的是 RCCL，见下 |
 | `reserve_runtime_memory` 的平台条件加上 gfx942 | `distributed/bootstrap_rocm.py` | `SGLANG_ROCM_RUNTIME_RESERVE_GB` 在 gfx942 上起作用。原先在 gfx942 上设了它也被忽略 |
 | `export SGLANG_ROCM_RUNTIME_RESERVE_GB=10` | `launch_tp8_server.sh` | 每张 GPU 有 10 GiB 是 torch 不能占的。没有它，行拆分在并发的长 prompt 下会让 server 退出，原因见下 |
 
@@ -995,19 +1169,84 @@ rank 各自把一次 prefill 调用的每一个得分和每一个 top-k 都算�
 退出。启动之后，每个 rank 在第一次拆分时记一行日志：
 `DSA indexer: prefill logits/top-k rows split across attn-TP (tp=8) for extends of at least 1024 rows`。
 
-gfx950 的做法里没有照搬的三点：
+**汇集和 gfx950 相同（12-14 起）。** gfx950 的汇集是 `dsa_indexer_hip.tp_split_topk_rows` 加
+`tp_split_gather_topk`：每个 rank 一个等宽的 slot，经 `group.all_gather_into_tensor` 汇集，
+再用 `torch.cat` 去掉补齐的行。分支最初让 gfx942 走 CUDA 那条分支（RCCL 的
+`all_gatherv`，各 rank 送出的行数可以不同）；12-14 改成和 gfx950 同一条路径
+（`dsa_indexer.py` 里的 `_use_aiter_tp_split`，三处判断）。gfx942 上
+`AITER_CUSTOM_AG_MAX_SIZE` 的默认值是 2 MiB（9.4 节），一个 16384 行的 batch 每个 rank 的
+slot 在 16 MiB 以上，所以执行的是 RCCL 的 all-gather；slot 不到 2 MiB 的小 batch 走 AITER。
+这条路径比 `all_gatherv` 慢，代价是每个 batch 的 kernel 时间多 0.6%，数字见下面的
+“汇集走哪一种”；选它是为了和 gfx950 保持同一份代码。上游 main 在 gfx942 上仍是
+`all_gatherv`。
 
-- **汇集。** gfx950 走 AITER 的 all-gather（`dsa_indexer_hip.tp_split_gather_topk`，
-  每个 rank 一个等宽的 slot）。gfx942 走的是 CUDA 那条分支，这样只需放开一个条件。
-  两种汇集在裁剪过的 server 上都跑过，得到的 top-k 相同；8 个 rank 上哪一种快没有
-  测过。
+gfx950 的做法里没有照搬的两点：
+
 - **最少行数。** gfx950 是 64，gfx942 和 CUDA 一样是 1024，没有在 MI325X 上重新
-  标定。目标 benchmark 的每个请求，没有命中 cache 的部分至少是 3200 个 token。
+  标定，见下面的“门槛”。
 - **capture mode 的豁免。** gfx950 的 prefill 可以在 breakable graph 的重放里跑，
   那时 capture mode 还开着，所以它有一条豁免；gfx942 的 prefill 是 eager 的，用不到。
 
+**门槛：gfx950 的 64 和 gfx942 的 1024。**
+
+- 门槛只管 prefill。两个平台上 decode 都不拆（见“上游的做法”），所以 64 不是“decode 的
+  batch 到 64 就拆”。
+- 上游取 64 的依据是 `kimi_k3.py` 里的一句注释：MI355X 上、14 万个 key 时，不拆分的一层在
+  512 行时约 0.6 ms，在 64 行时约 0.16 ms。也就是上下文很长时，几十行的调用不拆也不便宜。
+- 1024 是别的平台的默认值。gfx942 落在这个分支里，不是在 MI325X 上选出来的。
+- 受门槛影响的是行数在 64 到 1023 之间的 prefill 调用。目标 benchmark 的 36 组里没有这样
+  的调用：每个请求没有命中 cache 的部分至少是 3200 个 token。有这种调用的是上下文很长、
+  每轮只新增几十到几百个 token 的请求，比如多轮对话和 agent。
+- 把 gfx942 也降到 64 值不值，没有在 8 张卡上量过。下表是估的：打分每个得分 0.009 ns
+  （5.1 节），top-k 每个得分 0.003 ns（5.2 节的 0.002 到 0.004 取中间），打分和 top-k 的
+  固定开销合计按 40 us，汇集加 `torch.cat` 按 55 us。后两个数是从别的测量外推的，没有在
+  这么小的调用上量过，所以只能看量级：
+
+  | 一次调用 | 不拆分，每层 | 拆分，每层 | 24 层合计 |
+  |:---|---:|---:|:---|
+  | 512 行，14 万个 key | 0.90 ms | 0.20 ms | 省约 17 ms |
+  | 512 行，6.4 万个 key | 0.43 ms | 0.14 ms | 省约 7 ms |
+  | 64 行，14 万个 key | 0.15 ms | 0.11 ms | 省约 1 ms |
+  | 512 行，8 千个 key | 0.09 ms | 0.10 ms | 持平或略亏 |
+
+- 第三行的 0.15 ms 和上游注释里 MI355X 的 0.16 ms 接近。一个 16384 个 token 的 batch 是
+  1950 ms，线性折算 512 个 token 的调用约 61 ms，所以前两行省的不算小；这也是折算，没有
+  量过。
+- 结论：对 36 组不需要动。对长上下文的短增量请求，降低门槛估计每次调用省几到十几毫秒，
+  上下文短的调用持平或略亏。合适的值要在 8 张卡上对照之后才能定，现在没有改。
+
 **为什么要显存预留。** 行拆分并没有多用显存。它改变的是 indexer 每次向 torch 要
 的显存块的大小，而 torch 用过的块留在自己手里，不还给驱动。
+
+先把容易想错的两点说清楚：
+
+- 预留不是给汇集的 buffer 准备的。汇集的 buffer 是 `[8 x slot, 2048]` 的 int32，单个
+  请求的 16384 行的 chunk 最大 380 MB，多数时候一两百 MB，而且它是 torch 分配的，用完回到
+  torch 的缓存里。
+- 拆分之后每个 rank 要的得分矩阵确实更小。出问题的不是大小，是每次的大小都不一样。
+
+TP8 下一个没有 cache 的 128000 个 token 的 prompt，各个 chunk 里一个 rank 的得分矩阵要多大
+的一块（每个得分 4 字节，行数用 `_indexer_tp_split_bounds` 算）：
+
+| chunk | key 数 | 不拆分 | 拆分，rank 0 | 拆分，rank 7 |
+|---:|---:|:---|---:|---:|
+| 1 | 16384 | 1.00 GiB | 0.35 GiB | 0.06 GiB |
+| 2 | 32768 | 2.00 GiB | 0.35 GiB | 0.19 GiB |
+| 3 | 49152 | 分 2 段，每段不超过 2.00 GiB | 0.45 GiB | 0.32 GiB |
+| 4 | 65536 | 分 2 段 | 0.57 GiB | 0.44 GiB |
+| 5 | 81920 | 分 3 段 | 0.69 GiB | 0.57 GiB |
+| 6 | 98304 | 分 3 段 | 0.81 GiB | 0.69 GiB |
+| 7 | 114688 | 分 4 段 | 0.94 GiB | 0.82 GiB |
+| 8 | 128000 | 分 4 段 | 0.83 GiB | 0.76 GiB |
+
+- 不拆分：块大，但从第 2 个 chunk 起都是同样的 2.00 GiB，申请一次之后一直复用，torch 占的
+  显存不再长。
+- 拆分：块小，但一个比一个大。缓存里的旧块装不下新的，每个 chunk 都向驱动新申请，旧块
+  留在 torch 手里不还。torch 真正在用的没有变，它占着的却越来越多。
+- 整张卡被占满之后，torch 之外的一次小分配失败，server 退出。预留就是不让 torch 把卡
+  占满。
+
+细节和实测如下。
 
 一张 GPU 有 255.98 GiB。下面是裁剪过的 server 在 prefill 时的读数，用的是启动脚本
 自己的参数：
@@ -1107,13 +1346,14 @@ GPU 上持有的显存，在用的加缓存的，不能超过整卡减去 N GiB�
   131.2 s，不带是 131.9 s。
 - **不经过启动脚本启动的 gfx942 server 没有预留**，默认值是 0，上面的故障仍然会
   发生。
-- **行拆分和预留没有在 TP8 下跑过。** 评测指南里 TP8 的显存读数来自没有这两项的
-  代码：8 个 128K 输入、2K 输出的请求同时在跑，峰值时 `rocm-smi` 空闲 10.2 GB。
-  按同样的分界规则算，TP8 下一个没有 cache 命中的 128K 请求里，rank 0 的块是 0.35
-  到 0.94 GiB，最大可以到 1.06 GiB，大约是上表的一半，从第 3 个 chunk 起同样是
-  一个比一个大：第 1 个请求留下约 7.6 GiB 用过的块，之后的 5 个请求各再加约
-  2 GiB，合计约 18 GiB，而不拆分时留下的是约 5 GiB。多出来的 13 GiB 比那
-  10.2 GB 的空闲多，所以不带预留时 TP8 上同样会把设备占满。这是推算，没有跑过。
+- **TP8 下只跑过带预留的。** 行拆分加预留在 TP8 的完整模型上跑过全部 36 组，server 没有
+  退出：最满的那张卡在 128K 的各组里多数时候空闲 10 GiB 左右，最低的一次读数是 6.79 GiB
+  （9.8、9.9 节）。不带预留的行拆分没有在 TP8 下跑过，下面是推算：没有这两项的代码上，
+  8 个 128K 输入、2K 输出的请求同时在跑，峰值时 `rocm-smi` 空闲 10.2 GB。TP8 下一个没有
+  cache 命中的 128K 请求里，rank 0 的块是 0.35 到 0.94 GiB（本节开头的表），大约是裁剪
+  server 那张表的一半，从第 3 个 chunk 起同样是一个比一个大：第 1 个请求留下约 7.6 GiB
+  用过的块，之后的 5 个请求各再加约 2 GiB，合计约 18 GiB，而不拆分时留下的是约 5 GiB。
+  多出来的 13 GiB 比那 10.2 GB 的空闲多，所以不带预留时 TP8 上同样会把设备占满。
 
 **收益。** 按 5.1 和 5.2 的速率，打分每个得分 0.009 ns，top-k 每个得分 0.0022 ns，
 目标 benchmark 的每个请求在一个 rank 上的 24 个 DSA 层的打分和 top-k：
@@ -1137,10 +1377,104 @@ GPU 上持有的显存，在用的加缓存的，不能超过整卡减去 N GiB�
   得分数成正比，5.1 的表里 2048 x 131072 是 2349 us，8192 x 131072 是 9471 us；而
   分界让每个 rank 的得分数相同，都是八分之一。
 - 多出来的是汇集。每个 DSA 层每次调用一次，每个 token 8 KB，一个 16384 个 token 的
-  chunk 是 134 MB，一个没有 cache 命中的 128K 请求的 24 层合计 25 GB。它在 8 个
-  rank 上要多久没有测过，上表的“省”里没有扣掉它。
+  chunk 是 134 MB，一个没有 cache 命中的 128K 请求的 24 层合计 25 GB。8 张卡上 32K
+  输入的 trace 里它每次 0.86 ms，之后的 `torch.cat` 0.06 ms，一个 chunk 的 24 层合计
+  22.2 ms（见下）。按这个数，128K 的请求是 8 个 chunk、约 0.18 s，上表省的是 1.93 s；128K 的 trace 没有录，这是
+  推算。上表的“省”里没有扣掉它。
 - indexer 的其余部分没有拆：query 投影（8.1 的表里的 `[4096, 1536]`）和 key 的
   写入，每个 rank 仍然在全部行上算。
+
+**8 张卡上单独关掉它的对照（2026-12-15）。** 最终代码、干净环境、官方 `run_perf.sh`。
+行拆分没有开关，对照用一行不交付的改动把 `tp_split_min_rows` 设成 `None`，其余和全开
+相同；做法和全部读数在 10.6 节。箭头左边是关掉行拆分：
+
+| 组 | 一个 16384 个 token 的 prefill batch，ms | TTFT 中位，s | TPOT 中位，ms | 总吞吐，扣掉现编的停顿 |
+|:---|:---|:---|:---|---:|
+| 32K / 1K / 0% | 1996 → 1945（-2.6%） | 5.73 → 5.53（-3.6%） | 46.7 → 45.5（-2.6%） | +2.7% |
+| 128K / 1K / 0% | 2330 → 1985（-14.8%） | 20.48 → 17.72（-13.5%） | 128.1 → 111.1（-13.3%） | +15.0% |
+
+- 每个 batch 少 51 ms 和 345 ms。上表按得分数折算的“省”摊到每个 chunk 是 60 ms（32K 的
+  请求是 2 个 chunk）和 241 ms（128K 是 8 个），没有扣每个 chunk 22 ms 的汇集。32K 上
+  实测和折算在同一个量级；128K 上实测比折算的多 100 ms 左右，多出来的没有拆，这次没有录
+  trace。
+- decode 的一步不变：ITL 中位的变化在 0.1% 以内。TPOT 变小是因为别的请求的 prefill 插
+  进来的时间短了。
+- 上表是对第一次全开；对第二次全开，总吞吐是 +2.3% 和 +15.2%。对照只跑了一次，只有 0%
+  缓存的两组。
+
+**汇集走哪一种（2026-12-14，8 张卡）。** 各 rank 的行数不相等，rank 0 最多：一个没有
+cache 命中的 prompt，第一个 16384 行的 chunk 分成 5792 / 2399 / 1841 / 1553 / 1367 /
+1236 / 1137 / 1059 行，第二个 chunk 最多的是 2827 行，再往后各 rank 接近 2048 行（上面
+“分界的例子”）。下面单独测 kernel 时用的 5793 和 2828 行是按公式近似出来的，比实际的最大
+行数多 1 行。比了三种做法：
+
+| 做法 | 怎么传 | 传多少 |
+|:---|:---|:---|
+| RCCL `all_gatherv`（分支最初的做法，上游 main 在 gfx942 上的做法） | 一组 8 个 `ncclBroadcast`，直接写进结果 | 各 rank 实际的行，一个 chunk 合计 134 MB |
+| 等宽 slot，RCCL（现在的） | `ncclAllGather`，再用 `torch.cat` 去掉补齐的行 | 每个 rank 都按行数最多的 rank 补齐：第一个 chunk 是 8 x 47.5 MB |
+| 等宽 slot，AITER（gfx950 上实际执行的） | `aiter::allgather_vec`，再 `torch.cat` | 同上 |
+
+后两种是同一份代码，也就是 gfx950 的路径。走 RCCL 还是 AITER 由 AITER 的上限决定：gfx942
+默认的 2 MiB（9.4 节）下 16384 行的 batch 的 slot 都超过上限，走 RCCL；把
+`AITER_CUSTOM_AG_MAX_SIZE` 设回 64 MiB 就走 AITER。
+
+单独的 kernel 时间，AITER 自己的测试（官方脚本），server 停着，8 张卡。一行是 8192 字节；
+测试只有 bf16，所以用 `[行数, 4096]` 的 bf16 代替 `[行数, 2048]` 的 int32：
+
+```bash
+cd /workspace/aiter
+for rows in 128 256 362 512 1024 2048 2828 4096 5793; do
+  python3 op_tests/multigpu_tests/test_allgather.py -t 8 -d bf16 -s ${rows},4096
+done
+```
+
+汇总表里 `withGraph` 为 False、`dim` 为 0 的两行的 `min_us`，两种实现的结果都和参考逐位相同：
+
+| 一个 rank 送出的行数 | 一个 rank 送出，MB | RCCL，us | AITER，us | AITER / RCCL |
+|---:|---:|---:|---:|---:|
+| 128 | 1.05 | 52.1 | 43.8 | 0.84 |
+| 256 | 2.10 | 79.1 | 78.4 | 0.99 |
+| 362 | 2.97 | 103.3 | 106.2 | 1.03 |
+| 512 | 4.19 | 126.0 | 148.7 | 1.18 |
+| 1024 | 8.39 | 224.9 | 292.5 | 1.30 |
+| 2048 | 16.78 | 414.5 | 576.5 | 1.39 |
+| 2828 | 23.17 | 560.8 | 792.0 | 1.41 |
+| 4096 | 33.55 | 802.6 | 1144.2 | 1.43 |
+| 5793 | 47.46 | 1125.1 | 1628.9 | 1.45 |
+
+在 server 里，`run_profile.sh` 默认参数，rank 0，8 个 16384 个 token 的 batch 乘 24 个 DSA
+层，共 192 次汇集。8 个 batch 里一半以新 prompt 开头（slot 最大），一半是 prompt 的
+第二个 chunk：
+
+| 做法 | 汇集的 kernel，每次 us | 其中以新 prompt 开头的 batch | 其中第二个 chunk 的 batch | `torch.cat`，每次 us | 192 次合计，ms |
+|:---|---:|:---|:---|---:|---:|
+| RCCL `all_gatherv` | 571.9 | 436 到 773 | 557 到 612 | 没有 | 109.8 |
+| 等宽 slot，RCCL | 876.4 | 914 到 1256 | 676 到 699 | 61.2 | 180.0 |
+| 等宽 slot，AITER | 1374.6 | 1659 到 2142 | 881 到 926 | 63.3 | 276.1 |
+
+- **RCCL 快。** 单独测时，一个 rank 送出 2 MB 上下两者持平，1 MB 时 AITER 少用 16% 的
+  时间，4 MB 以上 AITER 多用 18% 到 45%，和 9.4 节 MoE 的 all-gather 是同一个结论。目标
+  benchmark 里被拆分的调用都是 16384 行的 chunk，最大的 slot 在 17 MB 以上。行拆分的下限是
+  一次调用 1024 行（`tp_split_min_rows`），那样小的调用 slot 只有 1 到 3 MB，两种实现相差
+  十几微秒以内。
+- **在 server 里差得更多。** AITER 每次 1375 us，是 `all_gatherv` 的 2.4 倍。同样的等宽 slot
+  交给 RCCL 是 876 us，也比 `all_gatherv` 多 53%：补齐的行也要传，新 prompt 的第一个 chunk
+  传的是 380 MB 而不是 134 MB，之后还多一次 `torch.cat`。
+- **折到整个 prefill 很小。** 相对 `all_gatherv`，等宽 slot 走 RCCL 每个 batch 多 8.8 ms，
+  走 AITER 多 20.8 ms，是一个 batch 约 1.6 s kernel 时间的 0.6% 和 1.3%。
+- 只看速度，`all_gatherv` 最快。分支现在用的是第二行（等宽 slot，RCCL）：和 gfx950 同一条
+  代码路径，每个 batch 多 8.8 ms。最终代码的 trace 里（12-14，rank 0，192 次）汇集每次
+  863.5 us、`torch.cat` 61.3 us，和上表第二行一致。等宽 slot 加 AITER 的那条路径在 8 卡的
+  完整模型上结果是对的（`check_logprobs.py`，40K 个 token 的 prompt，对照 9.8 节的 dump：
+  首个 token 的 top-1 8 个 prompt 都相同，`|dlogprob|` 平均 0.196，同一种设置两遍之间是
+  0.13 到 0.19），只是更慢。
+- 这组数字的限制：`all_gatherv` 那一行来自 12-11 的 trace（9.6 节），后两行是 12-14 录的，
+  代码的其余部分相同。12-14 在最终配置上重录的 trace 里，`all_gatherv` 是每次 579.5 us
+  （各 batch 的平均在 429 到 801 us 之间），192 次合计 111.3 ms，和 12-11 的那一行一致。
+  kernel 时间里包含等其他 rank 的时间；只录了 32K 的输入，更深的 chunk 各 rank 的行数
+  接近，补齐带来的差别会比这里小。三行都是用一个不在仓库里的脚本从 trace 里读的：取每个
+  DSA 层 top-k 之后、稀疏注意力之前的 kernel；两种等宽 slot 的做法只录了 trace，没有跑
+  性能组。
 
 **检查。** 在开头那张表里的裁剪 server 上，保留模型的前 48 层，其中 12 层是 DSA，
 用的是分支的代码和启动脚本设的环境变量。行拆分靠一个只在测试进程里生效的 hook
@@ -1158,6 +1492,127 @@ GPU 上持有的显存，在用的加缓存的，不能超过整卡减去 N GiB�
   它来自 top-k kernel 在第 2048 名附近的取舍，不是拆分带来的。
 - 拆分之后各 rank 拿到的是同一张 top-k。不拆分时各 rank 各算各的，一次调用里会有
   几行不同。
+
+### 5.6 AITER 的 `aiter` DSA backend（汇编的 `mla_decode_fwd`）：查过，没有启用
+
+5.3、5.4 节比的是 AITER 的 Gluon kernel。AITER 里做稀疏注意力的还有一条路径：SGLang 的
+`--dsa-prefill-backend aiter` 和 `--dsa-decode-backend aiter`，调的是汇编的
+`aiter.mla.mla_decode_fwd`。2026-12-14 查了它在 gfx942 上跑哪些 kernel、TP8 的 12 个 head
+能不能跑、以及速度。结论：它现在在 TP8 上跑不起来，要用上得改五处，而且按 SGLang 现在的接法
+不比 Triton 快，所以没有启用。
+
+**它调的是什么。** `layers/attention/dsa_backend.py` 的 `_forward_aiter_extend`（prefill）和
+`_forward_aiter`（decode）：page size 1，每个 token 当成一条长度为 1 的 query，带
+`get_mla_metadata_v1` 生成的 work plan。query 保持 BF16，KV 就是池里 576 字节的 FP8 行。
+每层每次调用除了 kernel 本身，还有一次 planner（一个 GPU kernel）和一次 index 整理（3 个 torch
+算子和 Triton 的 `get_valid_kv_indices`）。
+
+**gfx942 上的 kernel。** 是预编好的汇编 code object（AITER 仓库的 `hsa/gfx942/mla/`），不是
+JIT，没有按形状特化的变体：
+
+| query / KV | head 数 | Kernel |
+|:---|---:|:---|
+| BF16 / FP8，SGLang 现在喂的 | 16 | `mla_a16w8_qh16_m16x4_n16x1_coex0_mask1_ps` |
+| FP8 / FP8 | 16 | `mla_a8w8_qh16_qseqlen1_gqaratio16_ps` |
+
+分片的结果由 `mla_reduce_v1` 合并。同一个入口里的 FlyDSL kernel 只有 gfx1250，opus 的只有
+gfx950，gfx942 上只有汇编这一种。
+
+**TP8 的 12 个 head 跑不了。** AITER 自己的查询接口
+`aiter.ops.attention.get_mla_decode_shape_support`（gfx942，FP8 KV，page size 1，query 长度 1）：
+
+| 每个 rank 的 head 数 | 对应的 TP | 结果 |
+|---:|:---|:---|
+| 96 | TP1 | 折成 6 组 16 个 head |
+| 48 | TP2 | 折成 3 组 16 个 head |
+| 24 | TP4 | `planner v1_2 rejects 24 heads on gfx942` |
+| 16 | | 原生 |
+| 12 | TP8 | `planner v1_2 rejects 12 heads on gfx942`，`asm no_kernel` |
+
+- 原生的 12 个 head 只有 gfx950 有（`csrc/include/mla_decode_shape.h`）。
+- SGLang 的补 head 是 `repeat_interleave(16 // head 数)`，只对 16 的约数有效，12 时等于没补。
+- K3.1 在 ROCm 上被 `arg_groups/overrides.py` 钉在 `triton`，指定别的值直接报错。
+
+**速度。** AITER 自己的测试（官方脚本），单卡，机器空闲时：
+
+```bash
+cd /workspace/aiter
+python3 op_tests/test_mla_sparse.py \
+  -n 16,1 \
+  -d bf16 fp8 \
+  -kvd fp8 \
+  -c 8192 \
+  -b 1 2 4 8 16 32 50 64 152 256 304 1024 4096 16384 \
+  -ms 32 64
+python3 op_tests/test_metadata.py \
+  --nhead 16 \
+  -b 1 2 4 8 16 32 50 64 152 256 304 1024 4096 16384 \
+  -c 2048
+```
+
+16 个 head，每个 token 2048 个位置，576 字节的 FP8 行，KV 池 2,097,152 行，每次调用的 GPU 微秒数
+（`-ms 64` 那一遍，SGLang 传的就是 64）。第 2 列是 5.3、5.4 节的数：自写脚本
+`utils/bench_sparse_mla.py`，12 个 head。最后一列是 planner 的并行版，SGLang 的调用方式下用的
+就是它：
+
+| Token 数 | SGLang Triton，12 个 head | 汇编，BF16 query | 汇编，FP8 query | Planner |
+|---:|---:|---:|---:|---:|
+| 1（decode） | 17.9 | 22.0 | 17.1 | 3.8 |
+| 2（decode） | 18.3 | 22.9 | 16.1 | 4.0 |
+| 4（decode） | 19.1 | 24.7 | 19.9 | 4.4 |
+| 8（decode） | 24.7 | 28.4 | 18.1 | 5.4 |
+| 16（decode） | 32.6 | 27.2 | 20.4 | 8.0 |
+| 32（decode） | 41.5 | 34.0 | 23.7 | 13.0 |
+| 50（decode） | 61.4 | 43.4 | 33.4 | 19.1 |
+| 8 | 25.0 | 28.4 | 18.1 | 5.4 |
+| 64 | 61.2 | 54.0 | 37.6 | 23.6 |
+| 152 | 114.4 | 96.6 | 63.3 | 51.7 |
+| 256 | 356.2 | 177.0 | 91.0 | 87.6 |
+| 304 | 358.2 | 178.0 | 91.3 | 96.5 |
+| 1024 | 356.1 | 592.9 | 303.8 | 257.2 |
+| 4096 | 1291.7 | 2281.9 | 1107.0 | 914.7 |
+| 16384 | 4641.8 | 9105.1 | 4311.3 | 3085.4 |
+
+- **SGLang 现在接的 BF16 query 那个不比 Triton 快。** decode 的 batch 1 到 8 慢 2 到 6 us，16 到 50
+  快 5 到 18 us；1024 个 token 以上的 prefill 慢 1.7 到 2.0 倍。同一个官方脚本里它比 FP8 query 的
+  那个慢 2.1 倍，所以这不是两边取数方式不同造成的。它和 5.3 节的 Gluon kernel 在 16384 个 token
+  上是同一个水平（9.1 ms）。
+- **按现在的接法还要加上每层一次的 planner。** decode 的 batch 1 到 8 合计 26 到 34 us，Triton 是
+  18 到 25 us，24 层每步多 0.2 ms 左右；16384 个 token 合计 12.2 ms，Triton 是 4.6 ms，24 层每个
+  chunk 多 0.18 s，约是一个 chunk 1.7 s kernel 时间的 11%。这是按官方 kernel 数字推的，没有端到端
+  跑过。
+- **FP8 query 那个 kernel 本身更快。** decode 的 batch 1 到 4 持平，8 时少用 15% 到 27% 的时间，
+  16 到 50 少 37% 到 46%；152 到 304 个 token 快 1.8 到 3.9 倍，1024 到 16384 个 token 少用 7% 到
+  15% 的时间，而且算的是 16 个 head。但 SGLang 的 `aiter` backend 不喂 FP8 的 query；planner 也要
+  改成一次前向只算一遍，否则 16384 个 token 是 7.4 ms 对 4.6 ms。
+- **折到整个模型很小。** 稀疏注意力占 decode 一步的 1.7%，占长 prefill kernel 时间的 6.9%
+  （9.3 节）。即使用上 FP8 query 的 kernel，整步或整个 chunk 大约只快 0.2% 到 1%。
+- **它的好处是不会现编。** SGLang 的 Triton kernel 首次用到某个变体时要现编（9.9 节），汇编
+  kernel 没有这个问题。但这条路径还留着一个 Triton 小 kernel，并且要 AITER 的三个 C++ 模块
+  （`module_mla_metadata`、`module_mla_asm`、`module_mla_reduce`，在这台机器上第一次编了 112 s、
+  7 s 和 15 s），现在的安装步骤和 server 启动都不编它们。
+
+**要让 TP8 用上，至少要做五件事：**
+
+1. 解除 K3.1 在 ROCm 上的 backend 限制。
+2. 12 个 head 补零到 16（多算三分之一），或者 AITER 给 gfx942 加 12 个 head 的原生 kernel。
+3. query 量化成 FP8。这是数值上的改动，要重新验精度；上游在 CUDA 上有同样做法的先例
+   （`_forward_flashmla_sparse_q8kv8`）。
+4. planner 一次前向只算一遍。各层的结构相同这一点是按代码推的，没有验证。
+5. 安装时预编那三个模块。
+
+**这组数字的限制：**
+
+- 两边不是同一个脚本测的。计时方法相同（都是 `aiter.test_common.run_perftest`，量的是 GPU
+  kernel 的时间，并且轮换输入），但 head 数是 16 对 12，prefill 的取数方式也不同：官方测试每个
+  token 的行散在 1.2 GB 的池里，自写脚本是一个 128K 上下文的 75 MB。官方的数对汇编 kernel 偏
+  保守，差多少没测，所以 prefill 那几行的比值只能当粗略的参考。
+- 汇编两列不含 planner 和 index 整理。planner 的测试用的是 FP8 query 和
+  `max_split_per_batch=16`（脚本里的常量），SGLang 传的是 BF16 和 64。
+- 同一个脚本下的对比（12 个 head 补到 16，server 的池大小和取数方式，把 planner 和 index 整理
+  算进去）没有做。
+- 官方测试第一次运行时现编了上面三个模块，并在 Triton 和 comgr 的缓存里留了文件；测完都删掉了，
+  安装目录回到指南第 2 节装出来的状态。
 
 ## 6. BF16 GEMM：decode batch 大小下的 kernel 行，和 prefill 大小下的调优
 
@@ -1790,10 +2245,14 @@ reduce-scatter 加 2 次 all-gather：
 - 这两个上限是 AITER 的默认值，不是在 MI325X 上测出来的分界。all-gather 的那个是
   AITER 登记的 1 GiB pool 装得下的大小：pool 除以 rank 数的两倍。
 - 所以一个 16384 个 token 的 chunk 的 3 次 reduce-scatter 走 RCCL，和它们取代的
-  all-reduce 一样；2 次 all-gather 走 AITER。`SGLANG_USE_AITER_AG=0` 让 all-gather
-  也走 RCCL，启动脚本没有设它。
-- 8 个 rank 上这些 collective 各要多久没有测过，所以按行分片在 TP8 下净省多少也
-  没有测过。
+  all-reduce 一样；2 次 all-gather 按 AITER 的默认上限走 AITER。
+- 12-11 在 8 张卡上直接比了两种 all-gather（9.4 节）：4096 到 16384 个 token 的调用上
+  AITER 多用 29% 到 44% 的时间。从那以后这个模型在 gfx942 上把
+  `AITER_CUSTOM_AG_MAX_SIZE` 的默认值设成 2 MiB（9.4 节），这 2 次 all-gather 改走 RCCL。
+  本节下面的测量都早于这个设置，是 rank 数比 8 少时的结果。
+- 按行分片在 8 卡上的收益和 indexer 的行拆分合在一起测过，见 9.2 节；最终代码上单独关掉它
+  的对照在本节“8 张卡上单独关掉它的对照”那一段。reduce-scatter 的两种实现在 8 个 rank 上
+  没有比过。
 
 在裁剪过的 server 上（前 48 层），两种尾段在同一次启动里交替跑。它的 rank 数比 8
 少，一个 rank 负责的行更多，上面两张表里省下的比例更小，all-gather 送出的大小是
@@ -1864,7 +2323,69 @@ server 用的那几张 GPU 之间、server 之外再直接测一遍，两种测�
 
   512、1024 和 2048 行对应 4096、8192 和 16384 个 token 的调用。看汇总表里
   `withGraph` 为 False、`dim` 为 0 的两行：`use_custom` 为 False 的是 RCCL，为
-  True 的是 AITER。
+  True 的是 AITER。12-11 跑了这组命令，结果在 9.4 节。
+
+**8 张卡上单独关掉它的对照（2026-12-15）。** 最终代码、干净环境、官方 `run_perf.sh`。
+按行分片没有开关，对照用一行不交付的改动把 `_ROW_SHARDED_TAIL_MIN_TOKENS` 设成一个到
+不了的值：4096 个 token 以上的调用回到 7.1 节的按列拆分，其余和全开相同，all-gather 的
+上限是 2 MiB，也就是按行分片的 2 次 all-gather 走 RCCL。做法和全部读数在 10.6 节。箭头
+左边是按列拆分：
+
+| 组 | 一个 16384 个 token 的 prefill batch，ms | TTFT 中位，s | TPOT 中位，ms | 总吞吐，扣掉现编的停顿 |
+|:---|:---|:---|:---|---:|
+| 32K / 1K / 0% | 2070 → 1945（-6.0%） | 5.89 → 5.53（-6.1%） | 47.3 → 45.5（-3.9%） | +4.1% |
+| 128K / 1K / 0% | 2110 → 1985（-5.9%） | 18.82 → 17.72（-5.9%） | 117.6 → 111.1（-5.5%） | +5.8% |
+
+- 两组都是每个 batch 少 125 ms：这一项和上下文长度无关。上面 kernel 耗时的求和是每个
+  chunk 62 ms；实测多出的约 60 ms 没有拆，这次没有录 trace。多出的部分里有 collective 换
+  了之后在 8 个 rank 上的净效果，就是上面说没有把握的那一部分。12-16 用两份 trace 把它拆开
+  了，见下面“逐层的 trace 对比”。
+- 这是 all-gather 走 RCCL 时的数。上限用 AITER 的默认值时，全开的总吞吐低 3.0% 和 4.2%
+  （10.6 节 all-gather 上限那一行）；那一次里 indexer 的汇集也回到了 AITER，所以不能直接
+  从这里的 +4.1% 和 +5.8% 里减掉它。
+- decode 的一步不变。上表是对第一次全开；对第二次全开，总吞吐是 +3.7% 和 +6.0%。对照
+  只跑了一次，只有 0% 缓存的两组。
+
+**逐层的 trace 对比：省的时间在 MoE 前面的边界上，不在 MoE 本体（2026-12-16）。** 两份 rank 0
+的 trace，都是 `run_profile.sh` 的默认参数：12-10 的（`logs/profile/20261210_100416`，按列
+拆分，共享专家在第二个 stream 上）和现在的（`logs/profile/clean_start_20261216_0209`，按行
+分片）。按路由专家的 kernel 把每一层切开，在 4 个 16384 个 token 的 batch（都是 prompt 的
+第二个 chunk）的 364 个层上取平均，us。两份 trace 之间还有别的改动（KDA 换成 FlashKDA、
+indexer 的行拆分），所以只比 MoE 和它前后的边界，注意力那一段不算在内。
+
+| 一层里的一段 | 12-10，按列拆分 | 现在，按行分片 | 差 |
+|:---|---:|---:|---:|
+| 注意力输出的 collective | 1869，all-reduce | 829，reduce-scatter | -1040 |
+| MoE 之前的读取（`_agg_kernel`） | 491，全部行 | 73，八分之一的行 | -418 |
+| MoE 本体：从读取结束到下一层注意力的读取开始 | 9406 | 9313 | -93 |
+| 下一层注意力的读取（`_agg_kernel`，全部行） | 406 | 407 | +1 |
+| 合计 | 12184 | 10633 | -1551（-12.7%） |
+
+MoE 本体里面：
+
+| | 12-10，按列拆分 | 现在，按行分片 | 差 |
+|:---|---:|---:|---:|
+| 路由专家 | 3802 | 3510 | -291 |
+| collective | 2624，2 次 all-reduce | 2839，2 次 reduce-scatter 加 2 次 all-gather | +215 |
+| 主 stream 上的 GEMM | 2330，前置和上投影的八分之一列 | 2631，前置、共享专家的 down、上投影 | +302 |
+| 其余 kernel：逐元素、norm、排序 | 607 | 287 | -320 |
+| 第二个 stream 上的 kernel，和路由专家重叠 | 1338 | 没有 | |
+
+- **只看 MoE 本体，两者几乎一样**（-1%）。按行分片多了 2 次 all-gather，共享专家从第二个
+  stream 回到主 stream 上串行跑；这两项多出来的，和逐元素 kernel、路由专家省下的大致相抵。
+- **一层省的 1.55 ms 里，1.46 ms 在 MoE 前面**：注意力输出从 all-reduce 变成 reduce-scatter
+  （-1.04 ms），MoE 之前的读取只在八分之一的行上做（-0.42 ms）。这两步在 trace 里排在注意力
+  的后面、前置 GEMM 的前面，只盯着 MoE 那一段看不到。
+- **第二个 stream 没有带来好处。** 抽看的一层里，共享专家的 down GEMM 在第二个 stream 上和
+  路由专家重叠时是 1341 us，现在单独跑是 316 us；路由专家平均被拖慢 291 us。裁剪 server 上
+  看到的也是这样。
+- 92 个 MoE 层合计每个 batch 少约 143 ms，和上面同一份代码的对照（125 ms）在同一个量级；
+  trace 是开着 profiler 录的。按来源分：collective 少 76 ms（每层 3 次 all-reduce 共 4493 us，
+  变成 3 次 reduce-scatter 加 2 次 all-gather 共 3668 us），读取和逐元素 kernel 少 68 ms
+  （和上面单卡求和的 62 ms 相符），路由专家和 GEMM 两项相抵。上面说“实测多出的约 60 ms
+  没有拆”的那一部分就是 collective。
+- 换成 prompt 的第一个 chunk 的 4 个 batch，数字相同（合计 12195 → 10635）。这组数是用不在
+  仓库里的脚本从 trace 里读的，脚本和输出在 `logs/checks/moe_rowshard_trace_cmp_20261216/`。
 
 **检查。** 在同一个裁剪 server 上（前 48 层，47 个 MoE 层），用的是分支的代码和
 启动脚本设的环境变量，indexer 的行拆分开着。两种尾段靠一个只在测试进程里生效的
@@ -1916,8 +2437,8 @@ AITER 调优表的合并 GEMM。
 | 路由专家 | 4.4 | 2.5 | 3.4 节 |
 | Indexer 打分和 top-k | 16.9 | 0.3 | 5.1、5.2 和 5.5 节 |
 | 稀疏注意力 | 0.9 | 0.9 | 5.3 节 |
-| KDA delta rule | 0.8 | 0.8 | 12 个 head 下的 Triton `chunk_kda`：每层每个 chunk 1.54 ms |
-| 合计 | 27.6 | 8.3 | 各部分舍入之前的和 |
+| KDA delta rule | 0.8 | 0.4 | 12 个 head 下每层每个 chunk：Triton `chunk_kda` 1.54 ms，分支用的 AITER FlashKDA 0.77 ms（9.5 节，12-11 的第一版）。12-14 调过配置之后 FlashKDA 是 0.63 ms，这一行是 0.3 s（10.2 节） |
+| 合计 | 27.6 | 7.9 | 各部分舍入之前的和 |
 
 这不是对 prefill 时间的预测。没有计入合计的有：collective（all-reduce、
 reduce-scatter、all-gather，以及 indexer 的汇集），KDA 的短卷积和 norm，
@@ -1926,6 +2447,10 @@ reduce-scatter、all-gather，以及 indexer 的汇集），KDA 的短卷积和 
 都要付这部分开销。按行分片省下的约 0.48 s（7.2 节）大部分在逐元素的 kernel 里，
 所以也不在这张表里。右边一列里，indexer 的 0.3 s 是按得分数折算的（5.5 节），
 没有在 8 个 rank 上测过。
+
+12-11 在 8 张卡上录了 32K 输入的 trace（9.3 节）：BF16 GEMM、路由专家和稀疏注意力
+每个 chunk 的耗时和这张表对得上，而没有计入合计的 collective 占了 prefill kernel 时间的
+26%。
 
 一个 16384 个 token 的 chunk 的 BF16 GEMM，来自单卡上的
 `HIP_VISIBLE_DEVICES=0 python3 utils/bench_prefill_chunk.py`（hipBLASLt，每次调用的
@@ -1957,55 +2482,55 @@ GPU 微秒数）：
 
 ### 8.2 未决事项
 
-完整模型在 TP8 下跑过，结果在评测指南里：加载和显存的那些行、多模态检查、
-GPQA-Diamond，以及性能测试的全部 36 组（8 个并发）。5.5 节的行拆分和预留、
-7.2 节的按行分片不在这些运行的代码里，还没有在 8 卡上跑过。本文的一切仍然是
-kernel 测量，或者是在裁剪过的 server 上做的检查。性能测试给出了 8 个请求在跑时
-的 decode 步耗时，27 到 28 ms；8 卡上还缺的是一次长 prefill 里各 kernel 的耗时
-（评测指南的 `run_profile.sh` 能录下这样的 trace，本文还没有用到它），以及
-1 到 7 个请求在跑时的 decode 步耗时。
+完整模型在 TP8 下跑过，正式结果在评测指南里：加载和显存的那些行、多模态检查、
+GPQA-Diamond，以及性能测试的全部 36 组（8 个并发）。5.5 节的行拆分和预留、7.2 节的
+按行分片 12-11 在 8 卡上跑过，收益在 9.2 节；一次长 prefill 和一个 decode 步里各 kernel
+的耗时在 9.3 节，来自评测指南的 `run_profile.sh` 录的 trace。8 卡上还缺的是 128K 输入的
+trace，和 3 到 7 个请求在跑时的 decode 步耗时（trace 里是 1 到 2 个请求，每步 22.7 ms；
+性能测试里 8 个请求在跑时是 27 到 28 ms）。
 已知的未决事项如下，能给出大小的按从大到小排列：
 
 - **长 prefill 的 collective。** 一个 16384 个 token 的 chunk 在每个 MoE 层做 3 次
   reduce-scatter（输入 235 MB、117 MB 和 235 MB）和 2 次 all-gather（每个 rank 送出
-  29 MB），见 7.2 节。reduce-scatter 的输入超过 AITER 的 64 MiB 上限
-  （`AITER_CUSTOM_AR_MAX_SIZE`），SGLang 回退到 RCCL；all-gather 走 AITER。这一项
-  可能和 8.1 那张表里的任何一行一样大，而它在 8 个 rank 上没有计过时。三种
-  collective 各有一个同样没有在 8 个 rank 上测过的选择，下面的数字都来自 rank 数
-  更少的测量（7.2 节）：
-  - all-gather：启动脚本保持默认，走 AITER。一个 rank 送出 3 到 4 MB 以上时 RCCL
-    快 10% 到 16%，裁剪过的 server 上 TTFT 因此少 1.1% 到 1.7%。7.2 节给了在 8 张
-    卡上直接比较两者的命令。如果 8 个 rank 上也是 RCCL 快，有两种设法：
-    `SGLANG_USE_AITER_AG=0` 让 all-gather 全走 RCCL；或者用
-    `AITER_CUSTOM_AG_MAX_SIZE` 把 AITER 的上限降到测出来的分界，小的仍然走
-    AITER。这个部署里走这条路径的只有按行分片的两次 all-gather，两种设法效果相同。
-  - reduce-scatter：调高上限，让 AITER 接下这些大小。输入 29 到 59 MB 时两种实现
-    相差不到 3%，看不出调高的好处。
+  29 MB），见 7.2 节。8 卡的 trace 里 collective 占 prefill kernel 时间的 26%，是 BF16
+  GEMM 之后最大的一项（9.3 节）。三种 collective 的现状：
+  - all-gather：12-11 在 8 张卡上比过，一个 rank 送出 3.7 MB 以上时 AITER 比 RCCL 多用
+    19% 到 44% 的时间。这个模型在 gfx942 上用 `AITER_CUSTOM_AG_MAX_SIZE` 把 AITER 的
+    上限降到 2 MiB，按行分片的 2 次 all-gather 改走 RCCL，trace 里它们的时间少了 30%
+    （9.4、9.6 节）。
+  - reduce-scatter：输入超过 AITER 的 64 MiB 上限（`AITER_CUSTOM_AR_MAX_SIZE`），走的是
+    RCCL。两种实现在 8 个 rank 上没有比过；rank 数少时输入 29 到 59 MB 两者相差不到
+    3%（7.2 节）。
   - all-reduce：2048 到 4095 个 token 的调用每层做 3 次（7.1 节），输入 15 到
-    59 MB，都在 AITER 的 64 MiB 上限以内。输入 29 到 59 MB 时 RCCL 快 11% 到 15%，
-    分界在 10 MB 上下；`AITER_CUSTOM_AR_MAX_SIZE` 可以把上限降到那里。同一个变量
-    也是 reduce-scatter 的上限：降下来之后，4096 到 4681 个 token 的调用的
-    reduce-scatter 也改走 RCCL。
+    59 MB，都在 AITER 的 64 MiB 上限以内。rank 数少时输入 29 到 59 MB RCCL 快 11% 到
+    15%，分界在 10 MB 上下；`AITER_CUSTOM_AR_MAX_SIZE` 可以把上限降到那里，同一个变量
+    也是 reduce-scatter 的上限。8 个 rank 上没有比过，这个大小的调用在目标 benchmark 里
+    也少。
 - **Indexer 的汇集**（5.5 节）：按行拆分之后，每个 DSA 层每次调用多一次汇集，一个
-  没有 cache 命中的 128K 请求合计 25 GB。它在 8 个 rank 上要多久没有测过；最少行数
-  1024 也没有在 MI325X 上标定。
+  没有 cache 命中的 128K 请求合计 25 GB。8 张卡上 32K 输入的 trace 里它每次 0.86 ms
+  （等宽 slot 走 RCCL，和 gfx950 同一条代码路径；RCCL 的 `all_gatherv` 是 0.57 ms，为了
+  和 gfx950 一致没有用它）。128K 输入下没有量过；最少行数 1024 也没有在 MI325X 上标定。
 - **前置 GEMM 中重复的行**（第 7 节）：router 和 latent 的行
   在每个 rank 上占一个 chunk 的 138 ms，占一个 128K prefill 的 1.1 s，
   如果拆分到 8 个 rank 上只会剩下八分之一。在 gfx950 上，SGLang 让每个 rank
   只算这些行里自己的那一份（`SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_ROUTED_FRONT`）。
   它建在按行分片的尾段之上，在 gfx942 上还走不到，见 8.3 节。
-- **KDA delta rule**：用 Triton kernel 时占一个 128K prefill 的 0.8 s。SGLang
-  为它写的 HIP kernel（`kda_prefill_gfx950`）需要 16x16x32 的 BF16 矩阵指令
-  和最多 157 KiB 的 LDS，而 gfx942 没有这些。
-- **Decode，稀疏注意力**：AITER 的 Gluon kernel 每步可以省 0.3 到 0.5 ms
-  （5.4 节）；这个决定需要一次精度评测。
-- **Decode，KDA**：SGLang 和 AITER 的融合 KDA decode kernel 是为 gfx950 构建的，
-  而且 AITER `v0.1.31.post1` 没有 `flydsl_kda_decode_with_f_b`。
-  gfx942 跑的是第 2 节的 Triton kernel。
+- **KDA delta rule**：每个 prefill batch 都走 AITER 的 FlashKDA，一个 128K prefill 从
+  0.8 s 到 0.3 s（10.2 节）。12-11 的第一版只接一个请求占了 batch 一半以上 token 的
+  batch；12-14 给 AITER 的 Triton 路径加了 kernel 内的快照、发布了 gfx942 的配置之后，
+  几个请求拼成的 batch 也走它。SGLang 为 gfx950 写的 HIP kernel（`kda_prefill_gfx950`）
+  需要 16x16x32 的 BF16 矩阵指令和最多 157 KiB 的 LDS，而 gfx942 没有这些。
+- **Decode，KDA**：12-14 起 gfx942 也跑 SGLang 为 gfx950 写的融合 KDA decode kernel
+  （HIP C++，不用矩阵指令，按本机架构编译，10.3 节）。AITER `v0.1.31.post1` 没有
+  `flydsl_kda_decode_with_f_b`。
 - **Decode，路由专家**：在 1 到 3 个请求在跑时，pyhip 每步比 AITER 的 kernel 慢
   0.8 到 1.5 ms（3.4 节）。
-- **精度**：完整模型的评测只跑过启动脚本的默认设置，也就是 pyhip 的 kernel：
-  GPQA-Diamond 94.4%，官方分数 94.2，见评测指南。AITER 自己的 kernel 那一种模式
+- **精度**：完整模型的评测只跑过启动脚本的默认设置，也就是 pyhip 的 kernel。
+  GPQA-Diamond 跑过两遍，官方分数 94.2，198 道题在 temperature 1.0 下单次的标准差约
+  1.7 分：12-09（第 9 节的改动之前，16 个并发）94.4%，187 道对；12-11（行拆分加
+  9.4、9.5 节的两处替换，32 个并发）93.4%，185 道对。两遍都错的有 7 道，只在前一遍
+  错的 4 道，只在后一遍错的 6 道；两遍的 198 个回答都正常结束，没有被 `max_tokens`
+  截断的。数字和日志在评测指南里。AITER 自己的 kernel 那一种模式
   没有跑过，两种模式还没有比较过。两种模式的差别
   在于如何舍入专家的输入，AITER 是 MXFP8 值，pyhip 是每个 token 行
   一个 FP32 scale 的 FP8，也在于 down GEMM 的输入是否量化（3.5 节）。只有这样的
@@ -2171,3 +2696,1912 @@ MI325X 上测过。
   多出的那次是 7.8 MB。all-gather 走 AITER 还是 RCCL 的问题（7.2 节、8.2 节）在
   这里同样存在。
 - **检查。** 打开之后要重跑 7.2 节的检查。
+
+## 9. 8 卡上的完整模型：快测、trace 和两处 kernel 替换（2026-12-11）
+
+前面各节是单卡上的 kernel 测量和裁剪 server 上的检查。本节是 8 张 MI325X 上、完整模型、
+`launch_tp8_server.sh` 默认参数下的测量：
+
+- 分支的两条 prefill 路径（5.5 节的行拆分、7.2 节的按行分片）在 8 卡上的收益（9.2 节）；
+- 一次长 prefill 和一个 decode 步的 trace（9.3 节）；
+- 对照 trace 逐项查 AITER 和 FlyDSL 里有没有更快的 kernel，换了两处（9.4、9.5 节），
+  换完的前后对比（9.6 节），以及查过没有换的（9.7 节）；
+- 换完之后干净环境下的 36 组（9.9 节）。
+
+### 9.1 怎么测的
+
+**快测。** 评测指南 `run_perf.sh` 的 36 组里的 4 组，定义不变（每组 64 个请求、8 个并发、
+4 个 warmup 请求）：
+
+```bash
+ISL_LIST="32768 131072" OSL_LIST=1024 CACHE_LIST="0 90" ./run_perf.sh
+```
+
+三份代码，同一天、同一台机器、同样的启动参数，`/proc/sys/kernel/numa_balancing` 都是 0：
+
+| 名字 | 代码 |
+|:---|:---|
+| 基线 | `22df28ea35`：每个 rank 算 indexer 的全部行；2048 个 token 以上的调用都按列拆分（7.1 节）；没有预留 |
+| 行拆分 | `365809c7af`：加上 indexer 的行拆分（5.5 节）、按行分片的 MoE 尾段（7.2 节）和 10 GiB 的预留 |
+| 行拆分 + 两处替换 | `365809c7af` 再加本节的两处替换 |
+
+- **缓存是热的。** 这些快测跑在保留着的 kernel 缓存上（SGLang 的 Triton 磁盘缓存
+  `~/.cache/sglang/triton`，AITER、pyhip 和 FlyDSL 编好的 kernel），第三份的 server 在快测
+  之前还跑过检查脚本和一次 `run_profile.sh`。它们是三份代码之间的相对比较，不是正式数据；
+  干净环境下的 36 组在评测指南里。每次跑完都查了 server 日志里的
+  `to compile after serving started` 和 `device-loaded after serving started`：三份的
+  计时阶段里都没有 kernel 的编译和首次加载（第三份在快测开始之前有 8 行编译，见 9.8 节）。
+- 基线在 `numa_balancing` 为 1 时也测过（12-10 的 36 组）：同样 4 组的总 tok/s 相差在
+  0.5% 以内，TPOT 平均相差 0.3 ms 以内。
+- **前缀缓存的 radix tree 实现没有对齐。** 它有 Python 和 Rust 两种实现，SGLang 启动时
+  自己选：Rust 扩展能用就用 Rust，否则用 Python。基线的 server 8 个 rank 里 7 个是 Python、
+  1 个是 Rust，另外两份 8 个 rank 都是 Rust。它只做前缀缓存在 CPU 上的记账（匹配、插入、
+  淘汰），不改输出。12-09 在 64 个 32K 请求、8 个并发、60% 共享前缀的负载上按 Rust、Python、
+  Rust 的顺序各测过一次：总吞吐 13793 / 13802 / 13801 tok/s，TPOT 平均 63.54 / 63.54 /
+  63.55 ms，TTFT 平均 2771 / 2772 / 2773 ms，没有测出差别。所以下面仍然把三份之间的差别
+  归到代码上。
+
+**Trace。** 评测指南的 `run_profile.sh`，默认参数：4 个 32K 输入、16 个输出的请求，
+2 个并发，cache 命中 0%。prompt 实际是 32852 到 32853 个 token，所以一次运行是 8 个
+16384 个 token 的 prefill batch、1 个 338 个 token 的 batch，和 60 个 decode 步（batch 1 到
+2）。用 SGLang 仓库的 `analyze_llm_torch_profile.py` 读 rank 0 的 trace，逐个 kernel 的
+前后对比直接按 kernel 名对 trace 里的事件求和。
+
+- trace 里的时间是一个 rank 上 GPU kernel 时间的和。collective 的 kernel 要等其他 rank，
+  它的时间里包含这种等待。
+- profiler 让 kernel 之间的 Python 变慢。trace 用来看各 kernel 的占比和前后变化，端到端的
+  数字以快测为准。
+
+**单卡的 kernel 对比**（9.5 节、9.7 节）在 server 停着时用 GPU 0 测，和前面各节一样。
+
+### 9.2 分支的两条 prefill 路径在 8 卡上的收益
+
+基线到行拆分，箭头左边是基线：
+
+| 组 | TTFT 平均，s | TTFT P90，s | TPOT 平均，ms | TPOT P90，ms | 总 tok/s |
+|:---|:---|:---|:---|:---|:---|
+| 32K/1K/0% | 8.12 → 7.59（-6.5%） | 9.53 → 8.31 | 49.2 → 47.5 | 52.1 → 49.7 | 4609.0 → 4799.8（+4.1%） |
+| 32K/1K/90% | 1.47 → 1.38（-6.0%） | 2.84 → 2.91 | 29.1 → 28.9 | 30.1 → 29.7 | 8634.3 → 8710.2（+0.9%） |
+| 128K/1K/0% | 30.59 → 26.21（-14.3%） | 34.86 → 29.47 | 134.1 → 115.1 | 142.9 → 122.5 | 6251.5 → 7277.2（+16.4%） |
+| 128K/1K/90% | 3.45 → 2.73（-20.9%） | 5.40 → 4.57 | 39.8 → 36.7 | 41.0 → 37.6 | 23823.8 → 26116.8（+9.6%） |
+
+- 收益随上下文变长而变大：行拆分省的是 indexer 的打分和 top-k，它们的量和上下文长度
+  成正比。128K 的两组 TTFT 少 14% 和 21%，总吞吐多 16% 和 10%；32K 的两组 TTFT 少 6%。
+- TPOT 也跟着降，128K/0% 从 134.1 到 115.1 ms。这里的 TPOT 不只是 decode 步的耗时：
+  8 个并发下，一个请求在生成时要等其他请求的 prefill chunk，prefill 短了，等的时间也短了。
+- 这是两条路径合在一起的收益，没有分开测。8.1 节按单卡 kernel 计时的估计是一个没有 cache
+  命中的 128K prefill 少 1.9 s（indexer）加 0.48 s（按行分片），没有算两条路径各自多出的
+  collective。
+- **分开的数（2026-12-15）。** 在最终代码、干净环境上把两条路径各单独关掉测了一次，做法
+  在 10.6 节。0% 缓存的两组（32K / 1K 和 128K / 1K）上，全开相对于只关这一项：indexer 的
+  行拆分是总吞吐 +2.7% 和 +15.0%，TTFT 中位 -3.6% 和 -13.5%；按行分片是总吞吐 +4.1% 和
+  +5.8%，TTFT 中位 -6.1% 和 -5.9%。90% 缓存的两组没有分开测。
+- 显存：计时期间每秒读一次驱动的计数（空闲的下限，见 3.6 节），空闲最少是 32K 两组时的
+  13.47 GiB 和 128K 两组时的 8.76 GiB；server 没有退出，日志里没有报错。
+- 检查，都在行拆分的 server 上：`smoke_test.py` 通过；`check_prefill_decode.py` 三种模式的
+  平均 KL 是 1.5e-3 到 3.1e-3；`check_logprobs.py` 用 6K 和 40K 个 token 的 prompt，首个
+  token 的 top-1 在 8 个 prompt 上都和基线相同，`|dlogprob|` 平均 0.18 到 0.21，而基线自己
+  两遍之间是 0.24 到 0.26，行拆分自己两遍之间是 0.14 到 0.16。完整模型上同一个 server 的
+  两遍就差这么多，所以这一项和两遍之差比，不和脚本的 0.25 上限比。
+
+### 9.3 Trace：一次长 prefill 和一个 decode 步花在哪
+
+行拆分的代码，两处替换之前。
+
+**Prefill**，rank 0 上 13.5 s 的 kernel 时间，平均每个 16384 个 token 的 batch 约 1.7 s。
+占 1% 以上的 kernel：
+
+| Kernel | 时间，ms | 占比 | 次数 | 是什么 |
+|:---|---:|---:|---:|:---|
+| hipBLASLt `Cijk_*`（4 行） | 3807.5 | 28.1% | 3904 | BF16 GEMM（8.1 节的表） |
+| pyhip `a8w4_fmoe_*` | 2628.3 | 19.4% | 736 | 路由专家（第 3 节） |
+| `aiter::allgather_vec` | 1856.5 | 13.7% | 1481 | 按行分片的 2 次 all-gather（7.2 节） |
+| RCCL `ncclDevKernel_Generic_2` | 1643.3 | 12.2% | 2424 | reduce-scatter，和其他超过 AITER 上限的 collective |
+| `_sparse_mla_fwd_split_dim_kernel` | 929.7 | 6.9% | 216 | 稀疏注意力（5.3 节） |
+| `chunk_gated_delta_rule_fwd_kernel_h_blockdim64` | 690.1 | 5.1% | 621 | KDA delta rule 里最大的一个 kernel |
+| `_agg_kernel` | 369.4 | 2.7% | 1674 | attention-residual 聚合 |
+| torch 的逐元素 kernel | 152.0 | 1.1% | 3351 | 稀疏注意力前后的补零和拷贝 |
+
+- **Collective 合计 3.5 s，占 26%**，是 BF16 GEMM 之后最大的一项，比路由专家多。8.2 节
+  原先把它列为没有在 8 个 rank 上计过时的第一项。all-gather 每次 1.25 ms。
+- KDA delta rule 的 `chunk_kda` 是 7 个 kernel，合计 1051 ms，占 7.8%；表里只有最大的
+  那个过了 1%。
+- 单卡的测量和这份 trace 对得上：BF16 GEMM 每个 batch 476 ms，8.1 节是 491 ms；路由专家
+  329 ms，3.4 节折算是 320 ms；稀疏注意力每次 4.8 ms，5.3 节是 4.6 ms。
+- 32K 的输入上下文短，indexer 的打分和 top-k 在这份 trace 里都不到 1%。128K 的输入没有
+  录 trace。
+
+**Decode**，batch 1 到 2，60 步合计 1.36 s，每步 22.7 ms（benchmark 报的 ITL 平均是
+22.4 ms）。占 2% 以上的 kernel：
+
+| Kernel | 时间，ms | 占比 | 每步次数 | 每次，us |
+|:---|---:|---:|---:|---:|
+| hipBLASLt `Cijk_*`（2 行） | 272.7 | 20.0% | 253 | 18.0 |
+| AITER opus `gemm_a16w16_wave_k_coop_kernel`（3 行） | 149.1 | 11.0% | 257 | 9.7 |
+| pyhip `a8w4_gemm1_*` | 130.1 | 9.6% | 92 | 23.6 |
+| `_agg_kernel` | 93.9 | 6.9% | 186 | 8.4 |
+| `aiter::lamportAllReduceWaveSplit` | 90.5 | 6.6% | 187 | 8.1 |
+| pyhip `a8w4_gemm2_*` | 75.4 | 5.5% | 92 | 13.7 |
+| `aiter::opus_moe_sorting_entry`（2 行） | 56.1 | 4.1% | 184 | 5.1 |
+| torch 的逐元素 kernel | 37.9 | 2.8% | 140 | 4.5 |
+| `fused_sigmoid_gating_delta_rule_update_kernel` | 33.7 | 2.5% | 69 | 8.1 |
+| `aiter::topk_reg_kernel` | 31.4 | 2.3% | 92 | 5.7 |
+
+- decode 没有占大头的 kernel：一步是几千次 launch，每次几个到二十几微秒。能动的是
+  launch 的次数（融合）和 collective，不是某一个 kernel 的速度。
+- 稀疏注意力 `_sparse_mla_split_k_kernel` 每次 16.0 us，24 层合计每步 0.38 ms，占 1.7%。
+  5.4 节原先认为这里换 AITER 的 kernel 每步能省 0.3 到 0.5 ms，那个结论已更正。
+
+### 9.4 All-gather：一个 rank 送出超过 2 MiB 的交给 RCCL
+
+7.2 节在 rank 数比 8 少时测到 AITER 的 all-gather 在大数据上比 RCCL 慢 10% 到 16%，
+并给了在 8 张卡上比较的命令。12-11 跑了它，并补了更小的大小（AITER 自己的测试，在 AITER
+的仓库里，量的是 kernel 时间）：
+
+```bash
+for rows in 8 32 64 128 256 512 1024 2048; do
+  python3 op_tests/multigpu_tests/test_allgather.py -t 8 -d bf16 -s ${rows},7168
+done
+```
+
+汇总表里 `withGraph` 为 False、`dim` 为 0 的两行的 `min_us`：
+
+| 一次调用的 token 数 | 一个 rank 送出 | RCCL，us | AITER，us | AITER / RCCL |
+|---:|:---|---:|---:|---:|
+| 64 | `[8, 7168]`，0.11 MB | 13.1 | 20.1 | 1.53 |
+| 256 | `[32, 7168]`，0.46 MB | 31.7 | 25.8 | 0.81 |
+| 512 | `[64, 7168]`，0.92 MB | 45.2 | 39.9 | 0.88 |
+| 1024 | `[128, 7168]`，1.83 MB | 69.0 | 69.9 | 1.01 |
+| 2048 | `[256, 7168]`，3.67 MB | 110.7 | 131.4 | 1.19 |
+| 4096 | `[512, 7168]`，7.34 MB | 196 | 253 | 1.29 |
+| 8192 | `[1024, 7168]`，14.7 MB | 364 | 504 | 1.38 |
+| 16384 | `[2048, 7168]`，29.4 MB | 702 | 1010 | 1.44 |
+
+- 8 个 rank 上差距比 rank 数少时更大：一个 16384 个 token 的 chunk 送出 29.4 MB，AITER
+  多用 44% 的时间，每次多 0.31 ms。两种实现的结果都和参考逐位相同。
+- 分界在一个 rank 送出 1.83 MB 上下。64 个 token 那一行各 rank 的读数相差很大（AITER 的
+  `max_us` 是 30.6），不据此下结论。
+- **改动**：这个模型在 gfx942 上把 `AITER_CUSTOM_AG_MAX_SIZE` 的默认值设成 2097152。这是
+  AITER 自己的上限（默认 64 MiB，7.2 节）：一个 rank 的输入超过它时 AITER 不接，SGLang 的
+  `_all_gather_into_tensor` 接着走 RCCL。这个部署里超过 2 MiB 的 all-gather 当时只有按行
+  分片的那 2 次，4096 个 token 的调用送出 7.3 MB；12-14 起 indexer 行拆分的汇集也经过这个
+  上限，16384 行的 batch 同样走 RCCL（5.5 节）。server 日志里能看到生效的值：
+  `Custom allreduce rank 0: ... cutoffs AR 67108864 ..., AG 2097152, RS 67108864`。
+- **设在哪。** `models/kimi_k3_amd/env_defaults.py` 的 gfx942 分支，和 gfx950 的几项默认值
+  在同一个函数里：模型是 K3.1、平台是 gfx942 时，在各 rank 的进程起来之前
+  `os.environ.setdefault`，所以不经过启动脚本启动的 server 也带着它，启动前已经导出的值
+  优先。12-11 的测量是启动脚本导出这个值时做的，12-14 移到这里，值不变。
+- 没有用 `SGLANG_USE_AITER_AG=0` 把 all-gather 全部关掉：decode 的 CUDA graph 捕获的是
+  AITER 的 all-gather（decode 的 trace 里有从 graph 重放出来的 `aiter::allgather_vec`），
+  全局关掉会让这些调用在捕获时改走另一条路径，那条路径没有验证过。按大小设上限不碰
+  decode。
+- 这张表是 kernel 时间。经 SGLang 调用时每次的墙钟时间没有在 8 张卡上量；7.2 节在 rank 数
+  少时量过，RCCL 每次调用多 0.01 到 0.03 ms 的固定开销，相对上表 2048 个 token 以上的
+  差距很小。
+
+### 9.5 KDA prefill：AITER 的 FlashKDA（12-11 的第一版）
+
+**本节是 12-11 的做法，9.6、9.8、9.9 节的数字是用它测的。** 12-14 的最终做法在 10.2 节：
+AITER 的 Triton 路径有了 kernel 内的快照和 gfx942 的配置，适配层不再切 batch、不再把状态拷进
+小 buffer、不再按 batch 的形状挑 kernel，下面"要处理的四处"和"哪些 batch 走 FlashKDA"的规则
+都不再适用。
+
+AITER 的 `aiter.ops.triton.kimi_delta_attn.chunk_kimi_delta_attn` 做的是 `chunk_kda` 的
+计算。它在 gfx942 上有两条路径，快的那条叫 FlashKDA：3 个 Triton kernel
+（`_flash_kda_prepare_kernel`、`_flash_kda_segment_kernel`、`_flash_kda_seg_scan_kernel`），
+32 个 token 一个 chunk，把门控、q 和 k 的 L2 norm、beta 的 sigmoid 都放在 kernel 里，
+长序列还会分段并行。SGLang 的 `chunk_kda` 是第 2 节列的 7 个 Triton kernel，64 个 token
+一个 chunk。
+
+**接入。** 新文件 `python/sglang/kernels/ops/attention/linear/kda_gfx942_prefill.py`。
+`TritonKDAKernel.extend` 在 ROCm 上依次试 gfx950 的 kernel 和它；它不接的 batch 返回
+`None`，照旧走 `chunk_kda`。SGLang 只调 AITER 的这一个公开入口，AITER 没有改动，
+也没有新的 SGLang 环境变量。要处理的有四处：
+
+- **状态池超过 2 GiB。** 一个 rank 的 KDA 状态池是一个 `[69, 151, 12, 128, 128]` 的 FP32
+  张量，7.63 GB。Triton 对存储超过 2 GiB 的张量另编一个变体（5.4 节是同一个问题），所以
+  适配层先把这个 batch 用到的状态取进一个连续的小 buffer，kernel 在上面更新，跑完写回。
+- **前缀缓存的快照。** 一个长度不是 64 的倍数的请求，prefill 要留下它最后一个 64 token
+  边界上的状态给前缀缓存。`chunk_kda` 在 kernel 里写这个快照。FlashKDA 在 gfx942 上没有
+  kernel 内的快照（它的 checkpoint 只在 gfx950 的 Gluon 路径上），所以适配层在快照的位置
+  把 batch 切开：一刀多一次 launch，两次 launch 之间把状态拷出来。快照的位置在 CPU 上就
+  知道（`build_prefill_track_plan`），不用从 GPU 读回，`ForwardMetadata` 为此多了一个
+  `track_chunk_idx_cpu`。
+- **Triton 的变体。** FlashKDA 的 kernel 按 batch 的布局特化：tile 数是 1、16 的倍数还是
+  其他，segment 数除以 4 的余数，分不分段，scan 的 block 大小。gfx942 上一共 34 个变体，
+  每个编 0.5 到 1.5 s，空的 Triton 缓存下合计 27 s。AITER 自带的
+  `warmup_chunk_kimi_delta_attn` 只编其中 14 个，其余的会落在 serving 里。适配层在
+  `KDAAttnBackend` 初始化时用 16 种布局把 34 个都编出来；之后 2100 多个随机布局的 batch
+  没有再触发编译。预热失败（例如 `AITER_FDA_ENABLE=0`，那时 AITER 走另一条不接受这些参数
+  的路径）时记一条 warning，所有 batch 留在 `chunk_kda`。
+- **留给 `chunk_kda` 的 batch 也要预编。** 一个 batch 的 chunk 数乘 head 数超过 256 时，
+  `chunk_kda` 走另一组 kernel（`chunk_kda_fwd_kernel_intra_sub_chunk`、
+  `chunk_kda_fwd_kernel_inter_solve_fused` 的另一个变体、`_recompute_w_u_fwd_kernel`），它们在
+  AMD 上带 autotune，第一次用到时把候选配置逐个现编（NVIDIA 上 `_recompute_w_u` 是静态配置，
+  模型初始化时预编）。没有 FlashKDA 时，第一个长 prompt 的第一个 chunk 就用到它们，
+  benchmark 的 warmup 请求把这次编译吸收了。接了 FlashKDA 之后，长的单序列 chunk 不再经过
+  `chunk_kda`，第一次用到它们的变成第一个由几个请求拼成的大 batch，落在计时阶段里：干净
+  环境下第一次跑 36 组时，32K/512、cache 命中 90% 那一组为此停了 41 s（TTFT 平均 7.14 s、
+  P90 39.43 s；预编之后重跑是 1.35 s 和 2.54 s）。热缓存的快测看不到它。所以适配层在初始化时
+  再用 3 个长度（10240、4096、1664 个 token，对应状态 kernel
+  `chunk_gated_delta_rule_fwd_kernel_h_blockdim64` 按 chunk 数分的三档），各跑一遍带快照和
+  不带快照的 `chunk_kda`。预热的初始状态用的是状态池本身（第 0 层的 0 号 slot）：按上面第一条，
+  用一个小的临时状态编出来的状态 kernel 和真实调用的不是同一个变体，第一版预热就漏在这里。
+  输入全零，池里的零状态保持不变（单卡上预热之后整个池没有非零元素）；预热临时占 559 MiB，
+  结束后不留。
+
+**哪些 batch 走 FlashKDA。** 12 个 head，单卡，每次调用的 GPU 微秒数
+（`HIP_VISIBLE_DEVICES=0 python3 utils/bench_kda_prefill.py`；“快照”是要切的刀数；
+脚本对每个 batch 都给 FlashKDA 计时，最后一列是适配层在 server 里的选择）：
+
+| 序列 | 快照 | `chunk_kda`，us | FlashKDA，us | `chunk_kda` / FlashKDA | server 里走 | 两者输出的 1 - 余弦 |
+|:---|---:|---:|---:|---:|:---|---:|
+| 1 x 64 | 0 | 80 | 47 | 1.68 | FlashKDA | 1.3e-5 |
+| 1 x 1024 | 0 | 153 | 126 | 1.21 | FlashKDA | 1.2e-5 |
+| 1 x 4096 | 0 | 404 | 253 | 1.60 | FlashKDA | 1.2e-5 |
+| 1 x 16384 | 0 | 1552 | 773 | 2.01 | FlashKDA | 1.2e-5 |
+| 1 x 1000 | 1 | 154 | 158 | 0.98 | `chunk_kda` | 1.2e-5 |
+| 1 x 2100 | 1 | 240 | 212 | 1.13 | FlashKDA | 1.2e-5 |
+| 1 x 4100 | 1 | 417 | 292 | 1.43 | FlashKDA | 1.2e-5 |
+| 1 x 16383 | 1 | 1550 | 817 | 1.90 | FlashKDA | 1.2e-5 |
+| 16320 + 63 | 0 | 1543 | 781 | 1.98 | FlashKDA | 1.2e-5 |
+| 9170 + 7214 | 2 | 1132 | 884 | 1.28 | FlashKDA | 1.2e-5 |
+| 13107 + 3277 | 2 | 1357 | 936 | 1.45 | FlashKDA | 1.2e-5 |
+| 4 x 4096 | 0 | 856 | 768 | 1.11 | `chunk_kda` | 1.2e-5 |
+| 5 x 3277 | 0 | 834 | 894 | 0.93 | `chunk_kda` | 1.2e-5 |
+| 5 x 3277 | 5 | 830 | 1183 | 0.70 | `chunk_kda` | 1.2e-5 |
+| 8 x 2047 | 0 | 852 | 540 | 1.58 | `chunk_kda` | 1.2e-5 |
+| 8 x 2047 | 8 | 849 | 1558 | 0.55 | `chunk_kda` | 1.2e-5 |
+
+- 单条序列、不带快照时 FlashKDA 在每个大小上都快，16384 个 token 时快一倍：一个层每个
+  16384 个 token 的 chunk 省 0.78 ms，69 个 KDA 层合计 54 ms。
+- 一刀要多一次 launch，约 50 us，2048 个 token 才赚得回来：1000 个 token 带一个快照时
+  两者持平，2100 个时 FlashKDA 快 13%。
+- `chunk_kda` 让一个 batch 里的各条序列并行，所以序列多了它不吃亏：5 条 3277 个 token 的
+  序列，FlashKDA 不切也要 1.07 倍的时间。带快照时每条序列切一刀，launch 是串行的：
+  5 条序列切 5 刀是 1.43 倍，8 条切 8 刀是 1.84 倍。
+- serving 里几个请求拼成的 batch 几乎都带快照（长度不是 64 的倍数的请求每个一个）。
+  所以适配层只接这样的 batch：一条序列占了 batch 一半以上的 token，而且刀数不超过 2、
+  平均每刀 2048 个 token 以上。目标 benchmark 的长 prefill 是一个请求的 16384 个 token 的
+  chunk，都在这里面；cache 命中 90% 的 32K 请求每个只有 3.2K 个新 token，5 个请求拼成一个
+  batch，留在 `chunk_kda`。表里 4 x 4096 和 8 x 2047 不带快照的两行 FlashKDA 更快而没有接，
+  是这条规则放掉的。
+- 内存：一次 16384 个 token 的调用，FlashKDA 临时多占 298 MiB，`chunk_kda` 是 577 MiB。
+
+**数值。** 同样的输入（随机的初始状态、slot 和快照位置，1 到 16 条序列，共 2100 多个
+batch）对照 `chunk_kda`：输出的 1 - 余弦最大 1.4e-5，最终状态 5.0e-6，快照 5.5e-6；
+batch 没用到的 slot 逐位不变。两者的 chunk 大小不同（32 和 64），求和的顺序不一样，结果
+不会逐位相同。上表最后一列是整个 batch 的输出放在一起算的余弦；单看一个 token 的一个
+head，输出的模长不到中位数 5% 的那些向量上两者的夹角可以很大（1 - 余弦到 0.3 以上），
+它们的差的绝对值和其他 token 一样大。
+
+### 9.6 两处替换之后
+
+**Trace**，同样的 `run_profile.sh`，rank 0。prefill 的 kernel 时间从 13.52 s 到 12.65 s，少 6.4%：
+
+| 部分 | 替换之前，ms | 替换之后，ms | 变化 |
+|:---|---:|---:|:---|
+| 按行分片的 all-gather（1472 次） | 1854.7（AITER） | 1303.6（RCCL） | 少 551 ms，每次从 1.26 到 0.89 ms |
+| KDA delta rule | 1051.3（`chunk_kda` 的 7 个 kernel） | 599.4（FlashKDA 的 3 个 kernel 591.3，加上 338 个 token 那个 batch 的 `chunk_kda` 8.1） | 少 452 ms，-43% |
+| BF16 GEMM、路由专家、稀疏注意力、`_agg_kernel` | 7735 | 7648 | 各自相差 2% 以内 |
+
+- FlashKDA 的 launch 数和预期一致：8 个大 batch 里 4 个带一个快照，每层 12 次调用；338 个
+  token 的那个 batch 带快照而不到 2048 个 token，留在 `chunk_kda`。
+- 替换之后的 trace 里有一项变大：338 个 token 的那个 batch 里，AITER 的 all-reduce
+  （`cross_device_reduce_2stage`，187 次）从 11 ms 变成 226 ms。这个 batch 的墙钟时间在
+  两份 trace 里一样（0.62 s），其他 kernel 的时间也一样，多出来的是 rank 0 在 all-reduce
+  里等其他 rank 的时间；为什么这一次是 rank 0 在等，没有查。快测里 cache 命中 90% 的两组
+  （prefill 都是小 batch）的 TTFT 没有变差。
+
+**快测**，行拆分到行拆分加两处替换，箭头左边是行拆分：
+
+| 组 | TTFT 平均，s | TTFT P90，s | TPOT 平均，ms | TPOT P90，ms | 总 tok/s |
+|:---|:---|:---|:---|:---|:---|
+| 32K/1K/0% | 7.59 → 7.08（-6.8%） | 8.31 → 7.74 | 47.5 → 45.7 | 49.7 → 47.8 | 4799.8 → 5000.5（+4.2%） |
+| 32K/1K/90% | 1.38 → 1.30（-6.1%） | 2.91 → 2.53 | 28.9 → 28.9 | 29.7 → 29.7 | 8710.2 → 8746.3（+0.4%） |
+| 128K/1K/0% | 26.21 → 24.51（-6.5%） | 29.47 → 27.33 | 115.1 → 107.7 | 122.5 → 114.6 | 7277.2 → 7775.6（+6.8%） |
+| 128K/1K/90% | 2.73 → 2.53（-7.3%） | 4.57 → 4.12 | 36.7 → 36.0 | 37.6 → 36.7 | 26116.8 → 26781.2（+2.5%） |
+
+- 三组的 TTFT 少 6% 到 7%：32K/1K/0%、128K/1K/0% 和 128K/1K/90%。总吞吐多 0.4% 到 6.8%，
+  cache 命中越低、上下文越长越多。
+- **32K/1K/90% 的 TTFT 不算收益。** 表里的 1.38 → 1.30 在同一份代码的浮动之内：替换之后的
+  代码在 12-11 和 12-14 一共测了四次，平均是 1.30、1.35、1.39、1.34 s，P90 是 2.53、2.53、
+  2.92、2.58 s。这一组的 prefill batch 是几个请求拼的，每次拼法不同，排在后面的请求差一个
+  decode 间隔（16 步，约 0.4 s）。每个 batch 的用时四次相同，总吞吐相差 0.4% 以内（见下面
+  12-14 的复测）。
+- 按上面 trace 里的 kernel 时间，all-gather 少的和 KDA 少的差不多大（551 和 452 ms）。两处
+  替换分开的端到端对照是 12-14 做的，见下面。
+- 从基线算起，两步合计（32K/1K/90% 的 TTFT 一行同样在浮动范围内，替换之后四次是 1.30 到
+  1.39 s）：
+
+| 组 | TTFT 平均，s | 总 tok/s |
+|:---|:---|:---|
+| 32K/1K/0% | 8.12 → 7.08（-12.9%） | 4609.0 → 5000.5（+8.5%） |
+| 32K/1K/90% | 1.47 → 1.30（-11.8%） | 8634.3 → 8746.3（+1.3%） |
+| 128K/1K/0% | 30.59 → 24.51（-19.9%） | 6251.5 → 7775.6（+24.4%） |
+| 128K/1K/90% | 3.45 → 2.53（-26.6%） | 23823.8 → 26781.2（+12.4%） |
+
+**12-14 的复测**（热缓存，非正式）。最终配置和上面“替换之后”只差一处：all-gather 的上限改由
+`env_defaults.py` 设（9.4 节）。同样的快测，32K 的两组在同一个 server 上跑了两次：
+
+| 组 | 哪一次 | TTFT 平均 / P90，s | TPOT 平均 / P90，ms | 总 tok/s |
+|:---|:---|:---|:---|---:|
+| 32K/1K/0% | 12-11 快测 | 7.08 / 7.74 | 45.7 / 47.8 | 5000.5 |
+| | 12-11 的 36 组（9.9 节） | 7.06 / 7.73 | 45.7 / 47.7 | 5004.4 |
+| | 12-14 第一次 | 7.11 / 8.34 | 46.1 / 48.4 | 4965.1 |
+| | 12-14 第二次 | 7.17 / 8.37 | 45.9 / 48.4 | 4977.3 |
+| 32K/1K/90% | 12-11 快测 | 1.30 / 2.53 | 28.9 / 29.7 | 8746.3 |
+| | 12-11 的 36 组 | 1.35 / 2.53 | 28.8 / 29.6 | 8749.8 |
+| | 12-14 第一次 | 1.39 / 2.92 | 28.9 / 29.8 | 8712.1 |
+| | 12-14 第二次 | 1.34 / 2.58 | 28.9 / 29.8 | 8731.2 |
+| 128K/1K/0% | 12-11 快测 | 24.51 / 27.33 | 107.7 / 114.6 | 7775.6 |
+| | 12-14 | 24.40 / 27.38 | 107.8 / 114.3 | 7771.2 |
+| 128K/1K/90% | 12-11 快测 | 2.53 / 4.12 | 36.0 / 36.7 | 26781.2 |
+| | 12-14 | 2.55 / 4.29 | 36.0 / 36.7 | 26751.9 |
+
+- 两天是同一个速度：总吞吐相差 0.1% 到 0.7%，128K 两组的 TTFT 平均相差不到 1%。
+- 每个 prefill batch 的用时也相同。它是从 server 日志的 `input throughput` 算的：上一个 batch
+  的 token 数除以这个值，是那个 batch 加它后面一段 decode 的用时（脚本不在仓库里）。32K/1K/0%
+  里单个请求的 16384 个 token，只做行拆分时中位 2122 ms，替换之后 12-11 是 1984 ms，12-14 两次
+  是 1983 和 1986 ms。这个读数不受请求怎么拼 batch 的影响，比较两种 kernel 配置时比 TTFT 可靠。
+- 32K/1K/0% 的 TTFT P90 两天差 0.6 s，而平均、中位、P95、P99 都相同。64 个请求里开头一波的
+  8 个要排队，P90 正好落在这 8 个和其余 56 个的交界上，由一两个请求决定；这一两个请求在 12-14
+  为什么晚了 0.6 s，没有查到。
+
+### 9.7 查过、没有换的
+
+| 部分 | 现在跑的 | 对照的 | 测到的 | 结论 |
+|:---|:---|:---|:---|:---|
+| Decode 的稀疏注意力 | SGLang Triton `_sparse_mla_split_k_kernel` | AITER Gluon `sparse_mla_fwd` | batch 1 到 8：SGLang 17.9 到 24.7 us，Gluon 25.5 到 27.2 us（5.4 节） | 不换 |
+| Prefill 的稀疏注意力 | SGLang Triton `_sparse_mla_fwd_split_dim_kernel` | 同上 | 1024 个 token 以上 SGLang 快 1.8 到 2.0 倍（5.3 节） | 不换 |
+| Decode 和 prefill 的稀疏注意力 | 上面两个 SGLang Triton kernel | AITER 汇编的 `mla_decode_fwd`（SGLang 的 `aiter` DSA backend），12-14 查的 | TP8 的 12 个 head 在 gfx942 上被拒绝。16 个 head 的官方测试：SGLang 现在接的 BF16 query 那个，decode 的 batch 1 到 8 是 22.0 到 28.4 us（SGLang 17.9 到 24.7），1024 个 token 以上慢 1.7 到 2.0 倍，另加每层一次的 planner（5.6 节） | 不换 |
+| Attention-residual 聚合 | SGLang Triton `_agg_kernel`（`attn_res_hip`） | AITER Triton `attn_res_gate` | 1 个 token、1 行 bank 时持平（4.6 对 4.3 us）；其余 SGLang 快 1.2 到 2.2 倍：8 到 50 个 token 时 5.6 到 9.8 us 对 9.0 到 21.9 us，16384 个 token 时 0.30 到 0.74 ms 对 0.43 到 1.64 ms（脚本不在仓库里） | 不换 |
+| Decode 的 all-reduce | AITER 的 Lamport 和 2-stage kernel | AITER 的 FlyDSL one-shot all-reduce（`AITER_FLY_AR=1`） | 8 张卡，14 到 224 KiB：one-shot 5.0 到 11.2 us，现在的 4.3 到 6.4 us，one-shot 慢 7% 到 74%（AITER 的 `test_flydsl_one_shot_allreduce.py`） | 不换 |
+| KDA prefill 的另一条 AITER 路径 | | AITER 不走 FlashKDA 时的流水线（`AITER_FDA_ENABLE=0`） | 16384 个 token：1.72 ms，FlashKDA 0.75 ms（AITER 自己的 benchmark） | 用 FlashKDA |
+| KDA decode | SGLang 的 Triton，每层 5 次 launch：beta 和 forget gate 的两个小 GEMM、conv、递推、门控 RMSNorm | AITER 的 Triton `fused_kda_decode`（conv、递推、归一化合成一次 launch，不限架构），12-14 测的 | AITER 自己的 benchmark（`bench_fused_kda_decode --Hloc 12`，一张空闲的卡）：batch 1 到 50，三个 kernel 分开是 10.8 到 30.1 us，合成一个是 11.4 到 38.0 us，合成的慢 4% 到 24% | 不换 |
+| KDA decode | 同上 | AITER 的 `flydsl_kda_decode_with_f_b` | 这份 AITER 里没有这个入口；上游 SGLang 的融合 KDA decode 只在 gfx950 上启用 | 不适用。12-14 给 gfx942 放行了上游 SGLang 自带的那个 HIP C++ 融合 kernel，KDA decode 换成了它，见 10.3 节 |
+| All-reduce 和 reduce-scatter 的上限 | AITER 的默认 64 MiB | `AITER_CUSTOM_AR_MAX_SIZE` | 没有在 8 张卡上比。按行分片之后长 prefill 不再走大的 all-reduce；reduce-scatter 的输入超过上限，已经走 RCCL | 未动 |
+
+**GDN 的 kernel（12-14 查的）这个模型用不上。** K3.1 没有 GDN 层。apinge/sglang 的 PR 62、111、
+130 换的是 GDN 的 prefill、decode 和输出门控的 kernel；KDA 的门控是每个通道一个值，用的是
+另外的 kernel。唯一能借给 KDA 的是 prefill 的 FlyDSL 状态扫描，换上它也比不过 FlashKDA，
+见 11.6 节。PR 130 的门控 RMSNorm 快路径改的是 `fla/layernorm_gated.py`，KDA 的输出 norm
+走 `fla/fused_norm_gate.py`，在 prefill 里不到 1%。对 gfx942 上的 GDN 模型，这些 kernel 在
+一张 MI325X 上单测是快的（AITER 自己的 `test_flydsl_linear_attention_prefill.py` 和
+`test_gdn_prepare.py`）：prefill 的状态扫描，FlyDSL 是 Triton 的 1.18 到 3.07 倍，prepare 是
+1.6 到 2.9 倍。这里没有 GDN 模型，端到端没有测。
+
+### 9.8 检查
+
+行拆分加两处替换的 server（工作区的代码，启动脚本的默认参数）：
+
+- 启动日志里有 `KDA prefill runs AITER's FlashKDA (gfx942).` 和上面那行 AITER 的上限。
+- `smoke_test.py` 通过。
+- `check_logprobs.py`，6K 和 40K 个 token 的 prompt，对照行拆分那份的两遍 dump：首个 token
+  的 top-1 在 8 个 prompt 上都相同，`|dlogprob|` 平均 0.13 到 0.19，行拆分自己两遍之间是
+  0.14 到 0.16。
+- `check_prefill_decode.py`：三种模式的平均 KL 是 1.7e-3、2.4e-3、2.9e-3，替换之前是
+  2.2e-3、1.5e-3、3.1e-3。它的请求是 8 个一批发的，prefill 的 batch 里有多条序列，大多留在
+  `chunk_kda`。
+- 所以另跑了一遍每个 batch 只有一个请求的：10 个 2276 到 40003 个 token 的 prompt，逐个
+  prefill 写入缓存、带着缓存命中生成 64 个 token、清缓存后把 prompt 和生成的 token 从头
+  prefill，比较两边的 logprob。长度不是 64 的倍数的 9 个 prompt 都从快照处恢复
+  （`cached_tokens` 是长度向下取整到 64），KL 是 2.8e-5 到 5.6e-3，和上一项同一个水平。
+  这些快照是 FlashKDA 切开之后拷出来的。这个脚本不在仓库里。
+- trace 里 FlashKDA 的 kernel 名和 launch 数、RCCL 的 launch 数见 9.6 节。
+- 对齐的前缀另查了一遍：先缓存一个长度是 64 的倍数的前缀（2048、4096、16384 个
+  token，这时留下的是最终状态而不是快照），再发更长的 prompt，同样的比法：`cached_tokens`
+  等于前缀长度，KL 是 1.9e-4 到 2.7e-3。
+- server 日志：`device-loaded after serving started` 0 行。`to compile after serving
+  started` 8 行，每个 rank 一行，都在 13:00:27：上面那遍单请求检查触发了
+  `_sparse_mla_split_k_kernel` 的一个变体，编了 3.9 s。这是 SGLang 的 DSA decode kernel
+  首次用到某个变体时现编的已知问题，和这两处替换无关。快测 13:09:49 开始，它的计时阶段里
+  是 0 行。
+- 显存，快测期间每秒读一次驱动的计数：128K 两组时空闲稳定在 10.2 GiB，行拆分那份是
+  9.9 GiB。最低的一次读数是 128K/0% 开始后一分钟的 7.60 GiB；行拆分那份的最低读数是
+  8.76 GiB，也在 128K/0% 开始时。这种一闪而过的低点，每秒一次的采样只是碰巧读到，两份
+  之间差的 1.2 GiB 不能归到哪一处改动上。server 没有退出，日志里没有报错。
+- GPQA-Diamond，另一次启动的 server，评测指南的 `run_gpqa.sh`（32 个并发）：185 / 198，
+  93.4%，官方分数 94.2，和 12-09 那一遍的比较见 8.2 节。这次 server 的日志里
+  `to compile after serving started` 和 `device-loaded after serving started` 都是 0 行，
+  没有报错；32 个请求同时在跑时 KV cache 最多用到 27%，空闲显存最少 16.6 GiB。它的
+  prefill 是几百个 token 的短 prompt，测到的主要是 decode 这一侧。
+
+### 9.9 干净环境下的 36 组
+
+评测指南第 4 节的表是这份代码（`365809c7af` 加本节的两处替换）的一次完整扫描：清掉 kernel
+缓存和编译产物，按指南第 2 节重装，首次启动，`./run_perf.sh` 默认参数，`numa_balancing`
+是 0。12-11 18:37 到 12-12 00:19 UTC，5 小时 42 分。和它之前的表逐组相比：
+
+| 输入 | TTFT 平均 | TPOT 平均 | 总 tok/s |
+|:---|:---|:---|:---|
+| 32K，12 组 | -7.4% 到 -13.2%；1K 输出、cache 90% 那组 +2.3% | -0.7% 到 -7.5% | +0.9% 到 +8.8% |
+| 64K，12 组 | -13.7% 到 -17.8% | -1.7% 到 -14.7% | +2.0% 到 +17.5% |
+| 128K，12 组 | -19.5% 到 -29.4% | -5.9% 到 -22.9% | +7.5% 到 +30.4% |
+| 36 组的平均 | -17.0% | -9.9% | +12.3% |
+
+- 输入越长，收益越大，和 9.2、9.6 节的快测一致：128K/512 的四组总吞吐多 19% 到 30%
+  （cache 0% 那组从 6621.8 到 8293.3 tok/s，TTFT 平均从 81.8 s 到 65.2 s）。TPOT 和吞吐的
+  收益在每种输入长度上都随 cache 命中升高而变小：cache 90% 的组 prefill 少，时间主要在
+  decode 上，这些改动没有动 decode。TTFT 的降幅在 128K 上随 cache 命中升高而变大（-20%
+  到 -29%），32K 和 64K 上各组相近。
+- **两张表之间不只差代码。** 之前的表是基线（`22df28ea35`），`numa_balancing` 是 1；它的
+  32K 和 64K 是 12-10 在热缓存上测的，radix tree 是 Rust 实现，128K 是 12-11 重装之后测的，
+  和这次一样是 Python 实现。按 9.1 节的两项对照，`numa_balancing` 1 和 0 在 4 组上相差
+  0.5% 以内，两种 radix tree 没有测出差别；这几项没有在 36 组上分别对照过，所以 32K、
+  cache 90% 那几组 1% 到 2% 的差别不能只归到代码上。
+- **计时阶段里的现编。** 这次的 server 日志里，就绪之后 `to compile after serving started`
+  有 24 行，也就是 3 次、每次 8 个 rank，都是 DSA 稀疏注意力的 kernel：32K/512、cache 0%
+  （第一组）里 `_sparse_mla_split_k_kernel` 两次，各 3.9 s；128K/1K、cache 0% 里
+  `_sparse_mla_fused_kernel` 一次，4.5 s，是一个 280 个 token 的收尾 prefill chunk 触发的。
+  这两组的数字包含它们。KDA 的 kernel 没有在就绪之后编译（9.5 节的预编）。
+  `device-loaded after serving started` 是 0 行，日志里没有报错。日志只记 1 s 以上的编译；
+  12-11 用一个记录每个 Triton 变体首次使用的诊断钩子在另一次启动上看过，就绪之后还有
+  几个 0.1 s 级的小 kernel（`_combine_kernel`、`_normalize_kernel`、
+  `_partial_max_sumexp_kernel`、`_small_copy_kernel`、`_sparse_mla_reduce_kernel`）首次
+  编译，合计不到 1 s。
+- **启动。** 首次启动到就绪 20 分 25 秒，其中 decode graph 的捕获 768 s；就绪之前 server
+  自带的 warmup 请求里现编 112 行（`chunk_kda_fwd_kernel_inter_solve_fused` 48 行，
+  `_sparse_mla_fwd_split_dim_kernel` 64 行）。就绪之后到 benchmark 的第一个请求之间
+  server 没有收到请求。
+- **decode 步和显存。** 8 个请求同时 decode 时 ITL 的中位数是 26.8 到 28.0 ms（128K/512、
+  cache 0% 那组是 24.2 ms，同时 decode 的只有 4 个）。每秒读一次驱动的计数：最满的那张卡
+  在 128K 的各组里多数时候空闲 10 GiB 左右，最低的一次读数是 6.79 GiB（128K/1K、cache 0%）。
+
+### 9.10 限制和未决事项
+
+- **9.2 到 9.8 节的数字来自热缓存下的快测**，见 9.1 节。干净环境下的 36 组见 9.9 节和评测指南。
+- **FlashKDA 在 gfx942 上没有调优过**（12-11）。AITER 的日志里它的每个 kernel 都是
+  `No tuned Triton config ... using fallback`。12-14 已发布 gfx942 的配置，见 10.2 节。
+- **FlashKDA 在 gfx942 上没有 kernel 内的快照**（12-11），所以多个请求拼成的 batch 留在
+  `chunk_kda`。12-14 已在 AITER 的 Triton 路径上实现，每一种 batch 都走 FlashKDA，见 10.2 节。
+- **预热的布局表在 SGLang 里**（12-11，`_WARMUP_SEQ_LENS`），是按 AITER 当时的 kernel 怎么
+  特化推出来的。12-14 这张表已经删掉：AITER 自己的 `warmup_chunk_kimi_delta_attn` 覆盖
+  serving 用到的全部变体，SGLang 只调它。`chunk_kda` 的三个预热长度
+  （`_CHUNK_KDA_WARMUP_CHUNKS`）还在，跟着它的状态 kernel 按 chunk 数分的档走，只在 FlashKDA
+  不可用时才用到。检查方法不变：server 日志里的 `to compile after serving started`
+  （只记 1 s 以上的编译），`run_perf.sh` 现在自己数这一行（10.7 节）。
+- **启动时的预编要 100 s 左右。** 空的 Triton 缓存下单进程 103 s：FlashKDA 的 34 个变体
+  27 s，`chunk_kda` 的 kernel 65 s（`_recompute_w_u` 的 36 个候选配置 35 s，
+  `chunk_gla_fwd_kernel_o` 的 36 个 12 s，其余 17 s）。干净环境的 8 卡启动里，状态池分配完
+  到 decode graph 开始捕获之间是 102 s（只预编 FlashKDA 的那次启动是 29 s），启动到就绪
+  20 分 25 秒（那次是 19 分 23 秒）。Triton 缓存是热的时候单进程 8 s。`_recompute_w_u` 在
+  gfx942 上给一个静态配置（看过的几次 autotune 选的都是 BK=128、BV=128、4 warps），这 35 s 可以
+  省掉。**12-14 起**：静态配置做了（10.5 节）；FlashKDA 可用时只预编它的 12 个变体，
+  不再预编 `chunk_kda`。干净环境的 8 卡启动里，状态池分配完到 decode graph 开始捕获之间是
+  10 s，启动到就绪 18 分 13 秒（10.7 节）。
+- **All-gather 的分界是 kernel 时间**，没有经 SGLang 在 8 张卡上量墙钟；reduce-scatter 的
+  两种实现在 8 个 rank 上没有比过。
+- **128K 的输入没有录 trace。** 它的 indexer 打分和 top-k 比 32K 的多得多，行拆分之后各占
+  多少没有看过。
+
+## 10. 最终配置：KDA 的两个 kernel、对齐 gfx950 的几处、逐项对照和精度（2026-12-14）
+
+第 9 节之后又做了下面这些。10.2 到 10.5 节是每一项的做法和单卡上 kernel 级的数字，
+10.6 节是每一项在 8 张卡上的端到端对照，10.7 节是检查和精度。10.6 节也放了分支里更早的
+两条 prefill 路径（indexer 的行拆分、MoE 的按行分片）各自的对照，2026-12-15 补测。
+
+### 10.1 改了什么
+
+| 改动 | 在哪 | 对照用的开关 | 单项测到的 |
+|:---|:---|:---|:---|
+| KDA prefill 每个 batch 都走 FlashKDA：gfx942 的配置、分段门槛、kernel 内的快照 | AITER 的 5 个文件；SGLang 的 `kda_gfx942_prefill.py`、`kda_triton.py`、`kda_backend.py` | `AITER_FDA_ENABLE=0`，回到 `chunk_kda` | 每层一个 16384 个 token 的 chunk 从 1511 到 633 us；22 种 batch 上快 1.27 到 2.71 倍（10.2 节） |
+| KDA decode 用融合的 HIP C++ kernel | `kda_decode_gfx950.py`、`kda_fused_decode_gfx950.py`、`kda_backend.py`、`ops/attention/__init__.py` | `SGLANG_USE_HIP_K3_KDA_FUSED_BACKEND=0` | 每层：batch 1 从 13.0 到 7.1 us，batch 8 从 21.9 到 12.1 us（10.3 节） |
+| 256 个 token 以内的调用合并 KDA 的输入投影 | `kimi_k3.py` | `SGLANG_ROCM_K3_FUSE_KDA_INPROJ=0` | 合并后的 GEMM 没有单独量过；上游的单测在 gfx942 上通过；端到端 decode 的一步快 1.1%（10.4 节） |
+| Indexer 行拆分的汇集走 gfx950 的代码路径 | `dsa_indexer.py` | 没有开关 | 每个 batch 的 kernel 时间多 0.6%（5.5 节） |
+| All-gather 的 2 MiB 上限是模型的 env 默认值 | `kimi_k3_amd/env_defaults.py` | `AITER_CUSTOM_AG_MAX_SIZE=67108864`，AITER 的默认值 | 9.4 节 |
+| `chunk_kda` 的 `_recompute_w_u` 在 gfx942 上用固定配置 | `fla/kda.py` | 没有开关 | 速度不变，少编 35 个候选配置（10.5 节） |
+| 平台探针 `get_platform().is_gfx942` | `runtime_context.py`、`env_defaults.py` | | 只是写法（10.5 节） |
+| `run_perf.sh` 报告计时阶段里的现编 | `run_perf.sh` | | 10.7 节 |
+
+### 10.2 KDA prefill：调过配置、带 kernel 内快照的 FlashKDA
+
+FlashKDA 是什么、`chunk_kda` 是什么见 9.5 节的第一段。12-11 的第一版有三个限制（9.10 节）：
+FlashKDA 在 gfx942 上跑的是没调过的后备配置；它的 Triton 路径不能写前缀缓存的快照，适配层
+只能在快照处把 batch 切开、每刀多一次 launch；所以适配层只接一个请求占了一半以上 token 的
+batch。12-14 这三处都改在 AITER 里。从 `chunk_kda` 到这里的整条线、预热的做法和对照 GDN 的
+参考实现，汇总在第 11 节。
+
+**AITER 这一侧**（分支 `kimi-k31-pro-gfx942`，5 个文件）：
+
+- **gfx942 的配置**（`configs/gfx942/triton/attention/chunk_delta_attn/DEFAULT.json`）。原来
+  没有 FlashKDA 的条目。现在发布了 prepare kernel 的配置（2 warps、2 级流水）、segment kernel
+  的两套调度和分段门槛。
+- **segment kernel 的 `num_stages` 按网格的占用率选。** 测到的规律：每个 CU 不到 1 个 block
+  时，单级流水比两级慢 1.43 到 1.75 倍；每个 CU 3.8 个 block 以上时，单级快 11% 到 21%。
+  所以每个 CU 2.5 个 block 以上的 launch 用单级的那一套（`flash_kda_segment_kernel_dense`），
+  其余用两级。为什么是这个规律没有查。
+- **分段门槛**（`flash_kda_segments` 的 `MIN_CHUNKS: 80` 和 `MAX_BLOCKS_PER_CU: 0.36`）。
+  FlashKDA 把长序列切成段并行算。分段的 forward 有 5 次 launch，主机侧的下限约 0.2 ms，
+  不分段约 0.09 ms，所以最长的序列不到 80 个 chunk（2560 个 token）时不分段。一个 batch 里
+  序列多了，不分段也能占满 GPU：每条序列按它相对最长序列的长度折算，折算后的 block 数
+  达到 CU 数的 0.36 倍就不分段（12 个 head 时相当于总 chunk 数达到最长序列的 2.28 倍）。
+  18 个校准形状（1 到 8 条序列，2048 到 16384 个 token）里 17 个的自动选择和钉死的最优
+  相差 1% 以内；1 x 12288 慢 8%。
+- **Triton 路径的 kernel 内快照。** `checkpoint_state`、`checkpoint_offsets`、
+  `checkpoint_state_indices` 原来只有 gfx950 的 Gluon 路径实现，Triton 路径直接报
+  `NotImplementedError`。现在 Triton 的 pass C 也写，条件和 Gluon 的逐条相同。
+- **变体。** 三个 kernel 不再按大小、stride、状态张量和索引表的对齐特化。AITER 自带的
+  `warmup_chunk_kimi_delta_attn` 跑完之后，serving 的一步不再编新的变体：AITER 的单元测试
+  对 8 种 batch、带和不带快照各验一遍，状态池大于 2 GiB。gfx942 上一共 12 个变体
+  （prepare 2 个、segment 8 个、scan 2 个），空的 Triton 缓存下单进程 10.6 s；第一版是
+  34 个变体、27 s，其中 20 个要靠 SGLang 里的一张布局表去编。
+- **AITER 自己的 benchmark 和测试**（`bench_flash_kda.py`，未改，一张 MI325X）：K3 TP8 的
+  26 个 forward 平均从 0.7400 到 0.6555 ms，-11.4%；1 x 16384、12 个 head 从 0.7545 到
+  0.6604 ms。`test_flash_kda.py` 106 个通过、10 个跳过（跳过的只适用于 gfx950 和
+  gfx1250）；原来因为“快照只有 Gluon 有”而在 gfx942 上跳过的四组快照用例现在在 gfx942
+  上跑。**没有在 gfx950 上验证**：没有 gfx950 的机器；没发布新键的架构走的是原来的代码路径。
+
+**SGLang 这一侧**（`kda_gfx942_prefill.py`）。`TritonKDAKernel.extend` 在 ROCm 上依次试
+gfx950 的 kernel 和它；它返回 `None` 的调用照旧走 `chunk_kda`。SGLang 只调 AITER 的两个公开
+入口，`chunk_kimi_delta_attn` 和 `warmup_chunk_kimi_delta_attn`，没有新的 SGLang 环境变量。
+
+- **状态池直接给 AITER。** 状态池（一个 rank 一层是 `[151, 12, 128, 128]` 的 FP32，整个池
+  7.63 GB）作为 AITER 的 paged `state_cache` 传进去，`state_indices` 是这个 batch 的 slot，
+  kernel 在池上原地更新。第一版先把状态取进一个小 buffer，是因为 Triton 对存储超过 2 GiB 的
+  张量另编一个变体；现在 AITER 的 kernel 不按状态张量特化。
+- **快照直接对应。** `chunk_kda` 的 `track_state` 和 `track_chunk_idx` 对应 AITER 的
+  `checkpoint_state` 和 `checkpoint_offsets`（偏移是 chunk 序号乘 64 个 token）。AITER 不在
+  偏移 0 处写快照，`chunk_kda` 在那里存的是起始状态，所以适配层先把起始状态填进
+  `track_state`，kernel 再覆盖其余的行。`ForwardMetadata` 不再需要第一版加的
+  `track_chunk_idx_cpu`。
+- **预热。** `KDAAttnBackend` 初始化时调一次 AITER 的 warmup，日志里是
+  `KDA prefill runs AITER's FlashKDA (gfx942).`。它失败时（AITER 没有这两个入口，AITER 是
+  没有 Triton 路径快照的旧版本，或者 `AITER_FDA_ENABLE=0`）记一条 warning，每个 batch 留在
+  `chunk_kda`，这时才预热
+  `chunk_kda`：三个长度（10240、4096、1664 个 token），各跑一遍带快照和不带快照的，
+  空缓存下 36 s。FlashKDA 可用时不编 `chunk_kda`。
+- **不接的调用**：spec decode 的 extend；带静态 chunk 表的 prefill graph；要返回每个 chunk
+  的状态 `h` 的调用；dtype、形状或门控参数不是这个模型的。目标 benchmark 里没有这些。
+
+**对照 `chunk_kda`。** 12 个 head，单卡，每次调用的 GPU 微秒数
+（`HIP_VISIBLE_DEVICES=0 python3 utils/bench_kda_prefill.py`，本目录的脚本，不是 AITER 的
+官方工具；FlashKDA 经适配层调，含它在主机侧的开销；“快照”是这个 batch 留给前缀缓存的
+快照数，两个 kernel 都在 kernel 里写）：
+
+| 序列 | 快照 | `chunk_kda`，us | FlashKDA，us | `chunk_kda` / FlashKDA | 输出的 1 - 余弦 | 状态的相对差 |
+|:---|---:|---:|---:|---:|---:|---:|
+| 1 x 64 | 0 | 83 | 31 | 2.71 | 1.2e-5 | 2.7e-3 |
+| 1 x 1024 | 0 | 147 | 104 | 1.41 | 1.2e-5 | 2.5e-3 |
+| 1 x 4096 | 0 | 384 | 201 | 1.91 | 1.2e-5 | 2.9e-3 |
+| 1 x 16384 | 0 | 1511 | 633 | 2.39 | 1.2e-5 | 2.6e-3 |
+| 1 x 1000 | 1 | 149 | 112 | 1.33 | 1.2e-5 | 2.8e-3 |
+| 1 x 2100 | 1 | 238 | 188 | 1.27 | 1.2e-5 | 2.9e-3 |
+| 1 x 4100 | 1 | 396 | 206 | 1.92 | 1.2e-5 | 2.7e-3 |
+| 1 x 16383 | 1 | 1507 | 626 | 2.41 | 1.2e-5 | 2.9e-3 |
+| 16320 + 63 | 0 | 1500 | 647 | 2.32 | 1.2e-5 | 2.8e-3 |
+| 9170 + 7214 | 2 | 1088 | 639 | 1.70 | 1.2e-5 | 2.9e-3 |
+| 13107 + 3277 | 2 | 1319 | 638 | 2.07 | 1.2e-5 | 2.9e-3 |
+| 4 x 4096 | 0 | 814 | 519 | 1.57 | 1.2e-5 | 2.7e-3 |
+| 5 x 3277 | 0 | 780 | 469 | 1.66 | 1.2e-5 | 2.8e-3 |
+| 5 x 3277 | 5 | 784 | 468 | 1.67 | 1.2e-5 | 2.7e-3 |
+| 8 x 2047 | 0 | 813 | 467 | 1.74 | 1.2e-5 | 2.7e-3 |
+| 8 x 2047 | 8 | 808 | 440 | 1.84 | 1.2e-5 | 2.8e-3 |
+| 8192 + 2 x 4096 | 0 | 1036 | 627 | 1.65 | 1.2e-5 | 2.9e-3 |
+| 8192 + 4096 + 2 x 2048 | 0 | 1033 | 642 | 1.61 | 1.2e-5 | 2.8e-3 |
+| 6272 + 15 x 128 | 0 | 646 | 486 | 1.33 | 1.2e-5 | 2.7e-3 |
+| 16 x 1024 | 0 | 774 | 390 | 1.98 | 1.2e-5 | 2.7e-3 |
+| 32 x 512 | 0 | 780 | 387 | 2.01 | 1.2e-5 | 2.8e-3 |
+| 64 x 128 | 0 | 418 | 179 | 2.34 | 1.2e-5 | 2.7e-3 |
+
+- FlashKDA 在 22 种 batch 上都快，1.27 到 2.71 倍，所以适配层不再按 batch 的形状挑 kernel。
+  第一版输的三类现在都赢：5 x 3277 带 5 个快照从 0.70 到 1.67，8 x 2047 带 8 个快照从 0.55
+  到 1.84，1 x 1000 带一个快照从 0.98 到 1.33。
+- 一个层每个 16384 个 token 的 chunk 省 0.88 ms，69 个 KDA 层合计 61 ms；FlashKDA 自己从
+  第一版的 773 us 到 633 us。
+- **数值**没有变差。输出的 1 - 余弦每行 1.2e-5，和第一版相同。最后一列是两个 kernel 留下的
+  状态（最终状态接着快照，一起算范数）的相对差，2.5e-3 到 2.9e-3，带不带快照、长短都一样；
+  折成余弦是 3e-6 到 4e-6，第一版用余弦量的是最终状态 5.0e-6、快照 5.5e-6。两个 kernel 的
+  chunk 大小不同（32 和 64），求和的顺序不一样，`chunk_kda` 的中间量存成 BF16，结果不会逐位
+  相同；谁更接近精确值没有量。
+- `chunk_kda` 那一列和进程里第一次调用它的 batch 有关：它有几个 kernel 还带 autotune。脚本
+  先用 10240 个 token 调一次，和 server 在 FlashKDA 不可用时的预热一样；第一次调用是 64 个
+  token 的 batch 时，长 batch 的 `chunk_kda` 慢 2% 到 10%，比值相应是 1.29 到 2.60。
+
+### 10.3 KDA decode：融合的 HIP C++ kernel
+
+**原来的一层**是 6 次 launch（8 张卡上的 trace，batch 1 到 2）：宽的输入投影 GEMM
+`[6144, 7168]`（hipBLASLt，24.4 us）、`f_a` 和 `b` 的小 GEMM `[144, 7168]`（4.4 us）、`f_b` 的
+小 GEMM `[1536, 128]`（4.6 us）、`_causal_conv1d_update_kernel`（4.8 us）、
+`fused_sigmoid_gating_delta_rule_update_kernel`（8.1 us）、`layer_norm_gated_fwd_kernel`
+（4.2 us）。后四个合计 21.7 us 一层，占 decode kernel 时间的 8.0%。
+
+**kernel。** 上游 SGLang 自带一个把后四个合成一次 launch 的 HIP C++ kernel
+（`kernels/kda_kernels/csrc/attention/kda_decode_gfx950.cu`）：每个 (token, head) 一个 256
+线程的 workgroup，做 `f_b` 投影、短卷积加 SiLU、q 和 k 的 L2 norm、门控衰减、delta rule 的
+状态更新和门控 RMSNorm。上游只给 gfx950 放行，是 gfx950 上的默认后端
+（`SGLANG_USE_HIP_K3_KDA_FUSED_BACKEND=gfx950`）。这是 SGLang 仓库里自带的 kernel，不是 AITER
+的，也不是第三方的 kernel 包。
+
+**它不是 gfx950 才能跑的 kernel。** 名字里的 `gfx950` 是上游写它、调它、验证它的平台：
+
+- 源码里没有按架构分支的代码；不用矩阵指令，LDS 约 2.6 KB；用到的两个 AMDGCN builtin
+  （`__builtin_amdgcn_update_dpp`、`__builtin_amdgcn_sched_barrier`）gfx942 也有。同一份 `.cu`
+  不改一行就能给 gfx942 编，编出来的在 gfx942 上过了单测和数值对照（见下）。
+- 原来把它限在 gfx950 的是外面的三处：编译写死 gfx950、适配层的架构检查、`kda_backend.py` 的
+  条件。编出来的二进制是分架构的，所以编译那一处也得改，不只是放开检查。
+- “能跑”不等于“在这里调过”：workgroup 的大小和调度是上游在 gfx950 上定的，gfx942 上没有重调。
+  本机量到的是每层比没融合的快 1.56 到 1.84 倍（下表），上游在 MI355X 上报的是 1.88 到 3.46 倍
+  （batch 1 到 32，见“上游报的数”）。
+
+**放行的改动。**
+
+- `kda_decode_gfx950.py`：编译时的 `PYTORCH_ROCM_ARCH` 原来写死 `gfx950`，改成本机的架构；
+  扩展名带架构（`kda_decode_gfx942`），因为一份产物只含一个架构的代码。首次启动时
+  JIT 编一次，27.5 s，缓存在 `TORCH_EXTENSIONS_DIR`。只放开门槛不够：按原来的写法只编
+  gfx950，在 gfx942 上一 launch 就报 `hipErrorInvalidDeviceFunction`（12-16 用单测的临时
+  拷贝试过，3 个要 launch 的用例都报这个错）。上游 main 已经把这个文件改成走 `load_jit`，
+  文件里不再写死架构；仓库里的 `load_jit` 是按本机的架构编的（`--offload-arch`）。所以 rebase
+  到 main 之后这一处的改动不再需要，只剩下面两处检查。
+- `kda_fused_decode_gfx950.py`：放行的架构从 gfx950 变成 gfx950 和 gfx942。
+- `kda_backend.py`：decode 进融合路径的条件加上 gfx942。
+
+**名字：暂时照上游的做法，不改名**（2026-12-16 定的）。gfx942 上看到的名字仍然带 `gfx950`：
+
+| 在哪 | 名字 | gfx942 上 |
+|:---|:---|:---|
+| 源码和两个 Python 文件 | `kda_decode_gfx950.cu`、`kda_decode_gfx950.py`、`kda_fused_decode_gfx950.py` | 两个架构共用这一份 |
+| trace 里的 kernel | `kda_decode_gfx950_kernel` | 也是这个名字 |
+| op | `attention.kda_decode_gfx950` | 同一个 op |
+| env 的取值 | `SGLANG_USE_HIP_K3_KDA_FUSED_BACKEND=gfx950`，也是默认值 | 选的也是这个 kernel；别的取值（比如 `0`）是没融合的 decode |
+| 编出来的扩展 | `kda_decode_gfx942.so` | 只有这里带本机的架构 |
+
+- 上游的做法指的是 sgl-project/sglang#50504：把 Qwen3.5 的 small-M router 从 gfx950 放行到
+  gfx942 时，目录、测试文件和测试类的名字都没改，只加 `_ARCHS = ("gfx950", "gfx942")`、按本机
+  的架构编译、docstring 写两个架构。这里的写法和它一样。上游 main 上这个 kernel 也还是这些
+  名字（12-16 取的）。
+- #50504 同时放宽了单测的门槛，并把单测多注册到 gfx942 的 CI 里；这里的单测也照着改了（见
+  下面的“单测”）。README 里这个 kernel 的一行加上了 gfx942，两个 docstring 写明只在 MI325X 上
+  测过。
+- 要改成不带架构的名字，得动三个文件名、`.cu` 里的两个名字、op 的注册、三个测试文件、README
+  和三处文档；env 的取值是用户可见的，还得留 `gfx950` 作别名。留到 upstream 时由上游定。
+
+**单卡上的对照**（自写的脚本，不在仓库里）。同一份输入跑三条路径：没融合的四个 kernel、
+HIP C++ kernel、仓库里 vendored 的 FlyDSL 融合 kernel（上游的 `aiter` 后端）。计时用 CUDA
+graph 重放，一个 graph 里放 69 层各自独立的权重、输入和状态池，所以是冷 L2。每层，us：
+
+| batch | 没融合的四个 kernel | HIP C++ | FlyDSL | HIP C++ 省 |
+|---:|---:|---:|---:|---:|
+| 1 | 13.0 | 7.1 | 9.2 | 5.9（-45%） |
+| 2 | 14.2 | 7.7 | 10.0 | 6.5 |
+| 4 | 17.2 | 9.7 | 12.8 | 7.5 |
+| 8 | 21.9 | 12.1 | 15.5 | 9.8（-45%） |
+| 12 | 26.0 | 14.3 | 18.0 | 11.7 |
+| 16 | 29.3 | 16.4 | 20.2 | 12.9 |
+| 24 | 34.8 | 20.7 | 24.6 | 14.1 |
+| 32 | 41.1 | 26.4 | 29.6 | 14.7（-36%） |
+
+- HIP C++ 在每个 batch 上都比 FlyDSL 的快，所以和 gfx950 的默认一样用它。batch 8 时一个
+  decode 步省 9.8 us x 69 层 = 0.68 ms。FlyDSL kernel 的选项没有扫。AITER 的 Triton
+  `fused_kda_decode` 比没融合的还慢（9.7 节）。
+- 数值：三条路径的卷积状态和 fp64 的参考实现逐位相同；输出对 fp64 的相对误差都是 1.6e-3
+  到 1.7e-3（BF16 输出的舍入），状态 6e-8 到 4e-5。HIP C++ 对没融合的四个 kernel：输出的
+  相对差不超过 1.8e-4，BF16 逐位相同的占 99.93% 到 100%。
+- 融合路径生效时 server 的日志里没有正面的一行，要看 trace 里的 kernel 名。源码没有改名，
+  所以 gfx942 的 trace 里它也叫 `kda_decode_gfx950_kernel`。
+- 单测：上游的 `test/registered/kernels/ops/attention/test_kda_fused_decode_gfx950.py`（4 个
+  用例：多步对照没融合的 Triton 链、BF16 的状态池不启用、非正的 slot 跳过、graph 重放对照
+  eager）原来带 `is_gfx95_supported()` 的门槛，在 gfx942 上整个跳过。现在门槛放宽到 gfx950 或
+  gfx942，并多注册到 `base-b-test-1-gpu-small-amd` 这个 suite。12-16 在一张 MI325X 上原样跑，
+  4 个都过（30 s）。
+
+**上游的另一个融合 kernel：`aiter` 后端。** `SGLANG_USE_HIP_K3_KDA_FUSED_BACKEND=aiter` 选的是
+FlyDSL 写的融合 KDA decode kernel（`kimi_k3_kda_decode_fb_bf16_gfx950`）。它融的是同一段：`f_b`
+投影、短卷积、状态更新、门控 RMSNorm。只管 decode，不管 prefill。
+
+- 有两份。SGLang 仓库里 vendored 的一份（`kernels/ops/attention/kda_flydsl/`，
+  sgl-project/sglang#34198，只收 FP32 的状态）和 AITER 的一份（ROCm/aiter#6026，也收 BF16 的
+  状态）。`SGLANG_USE_HIP_K3_FLYDSL_SOURCE` 选用哪一份，默认的 `auto` 先用 vendored 的。
+- AITER 的那份没有合入：#6026 在 2026-11-28 由作者关掉，AITER main 上没有这个入口（12-16
+  查的），我们的 AITER 分支里也没有。现在实际能用的只有 vendored 的那份。
+- 架构：SGLang 里只认 gfx950（`is_flydsl_kimi_k3_kda_decode_supported`；cookbook 的开关只在
+  MI350X / MI355X 上出现）。batch 为 2 时它打开的 `projection_fdot2` 用的是 gfx942 没有的指令。
+  #6026 写的是 gfx942 和 gfx950 都支持、在 MI300X 上测过，但没有合入。
+- 这一轮没有动它。按代码，gfx942 上设成 `aiter` 得到的是没融合的 decode；没有在 server 里试过。
+
+**上游报的数**（都在 MI355X 上，摘自各个 PR 的说明）。每层的用时，us；69 层的 CUDA graph、每层
+各自的 cache、11 次的中位数（sgl-project/sglang#45713）。右边三列是上面本机的数：做法相同，但
+脚本是自写的，两台机器也不是同一次对照。
+
+| batch | MI355X：Triton 链 | MI355X：FlyDSL | MI355X：HIP | MI325X：没融合 | MI325X：FlyDSL | MI325X：HIP |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 11.51 | 8.54 | 5.96 | 13.0 | 9.2 | 7.1 |
+| 2 | 11.60 | 8.45 | 6.09 | 14.2 | 10.0 | 7.7 |
+| 4 | 13.45 | 10.44 | 7.15 | 17.2 | 12.8 | 9.7 |
+| 8 | 27.42 | 11.82 | 7.93 | 21.9 | 15.5 | 12.1 |
+| 16 | 29.87 | 13.92 | 9.91 | 29.3 | 20.2 | 16.4 |
+| 32 | 33.60 | 19.65 | 16.21 | 41.1 | 29.6 | 26.4 |
+| 64 | 38.26 | 31.50 | 26.28 | | | |
+| 128 | 61.11 | 56.29 | 46.68 | | | |
+| 256 | 108.86 | 100.83 | 86.48 | | | |
+
+- MI355X 上 FlyDSL 比没融合的 Triton 链快 1.08 到 2.32 倍，HIP 比 FlyDSL 快 1.17 到 1.49 倍。
+  本机上 HIP 比 FlyDSL 快 1.12 到 1.32 倍。两台机器上次序相同。本机的 FlyDSL 是绕过架构检查、
+  用默认选项测的。
+- 数值（#45713，对逐 token 的 fp32 参考）：输出的相对 RMSE，HIP 不超过 7.1e-6，Triton 链
+  1.2e-5，FlyDSL 2.7e-5。
+- `aiter` 后端的端到端（sgl-project/sglang#41794：8 张 MI355X，TP8，8192 输入 / 1024 输出，
+  BF16 的状态，用的是 AITER 的那份，对没融合的）：并发 2 到 16 时 TPOT 少 2.2% 到 2.9%；32 和
+  64 时在噪声里；TTFT 不变。GSM8K 97.27% 对 97.12%。
+- HIP kernel 的端到端（#45713，和 HIP 的 KDA prefill 一起开，对两个都关）：TPOT 中位少 3.2% 到
+  3.8%，输出吞吐多 3.0% 到 4.1%。
+- AITER 的 PR（#6026，`run_perftest` 的 GPU 时间，FP32 的状态，带 `f_b` 的融合入口）：batch 1 是
+  9.29 us，256 是 103.94 us；对照的 AITER Triton `fused_kda_decode` 是 16.14 和 193.29 us。它在
+  MI300X 上报的是 batch 1 时 9.7 us 对 71.4 us。
+
+### 10.4 256 个 token 以内的调用：合并的 KDA 输入投影
+
+**一句话。** 一次调用不超过 256 个 token 时，KDA 层的三组输入投影合成一个 GEMM，decode 的
+每层少一次小 GEMM 的 launch。这是上游在 gfx950 上默认开的做法，这一轮给 gfx942 放行：
+`kimi_k3.py::_may_fuse_kda_inproj` 的平台条件加了 `or _is_gfx942`（4 行），别的代码没有动。
+
+**三组投影。** KDA 层对同一份输入 `[T, 7168]` 做三组投影。TP8 时每个 rank 上：
+
+| 投影 | 模块 | 行数 | 用在哪 |
+|:---|:---|---:|:---|
+| `[q, k, v, g]` | `fused_qkvg_proj` | 6144（四段各 1536，即 12 个 head x 128） | q、k、v 进短卷积和 delta rule，g 进输出的门控 norm |
+| `f_a` | `f_a_proj`，每个 rank 一份完整的 | 128 | 再过 `f_b`（`[128]` 到 `[1536]`）得到衰减门控 |
+| `b` | `b_proj` | 12（每个 head 一个） | delta rule 的 beta |
+| 补零 | | 4 | 把行数凑成 8 的倍数 |
+
+不合并时是两个 GEMM：宽的 `[6144, 7168]`（BF16，88.1 MB）和 `f_a`、`b` 的 `[144, 7168]`
+（2.1 MB）。合并后是一个 `[6288, 7168]` 的 GEMM（90.1 MB），尾巴占行数的 2.3%。
+
+**代码怎么做的。**
+
+- 权重加载完之后，`_merge_kda_inproj_weights_hip()` 把三份权重按
+  `[q, k, v, g | f_a | b | 补零]` 拼成一块 `[6288, 7168]` 的 buffer，再把三个模块的 `weight`
+  改成这块 buffer 的视图，原来的存储释放。权重只有一份：前 6144 行是宽投影的，后 144 行是
+  `[f_a | b]` 的。
+- `forward_qkvbfg_fused()` 每次调用按 token 数选。`0 < T <= 256`：对整块 buffer 做一次
+  GEMM，输出 `[T, 6288]` 按 4608 / 1536 / 128 / 12 / 4 切开。超过 256：还是原来的两个
+  GEMM，各读一个视图。合并的 GEMM 和宽投影走同一个 `quant_method.apply`。
+- 门槛是 `SGLANG_ROCM_K3_FUSE_KDA_INPROJ_MAX_TOKENS`（默认 256），按一次调用的 token 数算。
+  所以走合并路径的是 decode 的每一步，和 256 个 token 以内的 prefill 调用。
+- 生效的条件（`_may_fuse_kda_inproj()`）：ROCm；开关 `SGLANG_ROCM_K3_FUSE_KDA_INPROJ` 开着
+  （默认开）；平台是 gfx950 或 gfx942；三份权重都是没量化的 BF16 或 FP16，宽度相同。输入
+  投影量化过的 checkpoint 不合并，因为按行拼接会丢掉 scale。这个 checkpoint 的注意力是 BF16。
+
+**为什么 decode 会快。** decode 时 `T` 只有几行，GEMM 的用时基本就是把权重读一遍。8 张卡的
+trace（batch 1 到 2）：
+
+| | 读的权重 | 每层用时 |
+|:---|---:|---:|
+| 宽的 GEMM `[6144, 7168]` | 88.1 MB | 24.4 us |
+| `f_a`、`b` 的小 GEMM `[144, 7168]` | 2.1 MB | 4.4 us |
+
+- 宽的 GEMM 折下来是每微秒读 3.6 MB。按这个速率读 2.1 MB 只要 0.6 us，所以小 GEMM 的
+  4.4 us 大部分是一次 launch 的固定开销。
+- 合并之后少一次 launch，多读 2.3% 的行。估算每层省 4.4 - 0.6 = 3.8 us，69 层是每步
+  0.26 ms。
+- 端到端量到的是 decode 的一步少约 0.3 ms（下表的 1.1% 到 1.2%），折到每层约 4.3 us，和估算
+  是同一个量级。
+- 加上融合的 decode kernel（10.3 节），一层从输入投影到门控 norm 由 6 次 launch 变成 2 次。
+
+**为什么只到 256 个 token。** 上游在代码里写的理由：把 `f_a` 和 `b` 并进来之后输出宽度从
+6144 变成 6288，token 多的时候 GEMM 的 kernel 选择会变差。256 是上游的默认值，在 gfx942 上
+没有扫过，两条路径在多少个 token 处持平没有量。AITER 的 BF16 GEMM 调优表里，这两个形状都
+只有 gfx950 的行；gfx942 上两条路径在 trace 里都是 hipBLASLt 的 kernel。
+
+**端到端的对照**（10.6 节，全开相对于只关这一项，都是干净环境上的首次启动）：
+
+| | 32K / 1K / 0% | 32K / 1K / 90% | 128K / 1K / 0% | 128K / 1K / 90% |
+|:---|---:|---:|---:|---:|
+| decode 的一步（ITL 中位） | -1.1% | -1.1% | -1.2% | -1.1% |
+| TPOT 中位 | -0.6% | -1.1% | 0.0% | -0.8% |
+| 总吞吐，扣掉现编的停顿 | +0.6% | +1.1% | +0.1% | +0.9% |
+
+128K / 1K / 0% 的总吞吐在两次启动的浮动之内（10.6 节）。
+
+**单测。** 上游有这条路径的单测 `test/registered/amd/test_kimi_k3_kda_inproj_fusion.py`，
+没有架构的门槛。12-16 在一张 MI325X 上原样跑，4 个用例都过（11 s）。它查四件事：拼接后的
+布局；三个视图指向同一块 buffer、数值不变；1 到 256 个 token 时两条路径的结果在 BF16 的
+舍入之内一致；`f_b` 延后时交出去的是原始的 `f_a`。它不计时。
+
+**代价和限制。**
+
+- 每张卡的权重从 195.89 到 195.99 GB（+0.10 GB），KV cache 从 1227968 到 1221568 个 token
+  （少 6400，0.52%）。权重只有一份，多出来的不是第二份拷贝；猜是每层释放 88.1 MB、新分配
+  90.1 MB 留下的碎片，没有验证。
+- `[6288, 7168]` 这个 GEMM 的用时没有单独量过，上面的 0.6 us 是估算。
+- 关掉：`SGLANG_ROCM_K3_FUSE_KDA_INPROJ=0`。
+
+### 10.5 其余几处
+
+- **Indexer 行拆分的汇集**和 gfx950 走同一条代码路径，见 5.5 节。
+- **All-gather 的上限**。9.4 节的 2 MiB 是 `env_defaults.py` 在 gfx942 上设的默认值，不靠
+  启动脚本。`SGLANG_ROCM_RUNTIME_RESERVE_GB=10` 仍在 `launch_tp8_server.sh` 里：上游的
+  gfx950 也是在启动命令里给它。
+- **`_recompute_w_u` 的固定配置**（`fla/kda.py`）。NVIDIA 那边按 GPU 型号有一张固定配置的表，
+  AMD 一直走 36 个候选的 autotune。gfx942 加了一行（BK=128、BV=128、4 warps、2 级流水），
+  是本机 autotune 自己选出来的；同一个进程里对照，`chunk_kda` 整条的时间相同（1 x 16384
+  是 1486 us 对 1486 us），省的是另外 35 个候选的编译，空缓存时约 35 s。gfx950 不在表里，
+  行为不变。`chunk_kda` 现在只在 FlashKDA 不可用时才跑，所以默认配置下走不到这张表。
+  表按架构取，不看设备和 head 数：别的 gfx942 设备（MI300X、MI308X）和别的 TP 大小也会
+  拿到这组配置，而它只在 MI325X、每个 rank 12 个 head 下选出来和量过。代码里的注释写了
+  这几点。
+- **平台探针。** `runtime_context.py` 的 `_PLATFORM_PROBES` 加了 `is_gfx942`，和上游的
+  `is_gfx95` 并排；`env_defaults.py` 的 gfx942 分支用 `get_platform().is_gfx942`。上游对
+  gfx942 只有设备探针 `is_gfx942_supported()` 和各文件自己的别名，这些没有改名。
+
+### 10.6 每一项在 8 张卡上的端到端收益
+
+**一览。** 分支在 gfx942 上的六项优化，全开相对于只关这一项，都是干净环境上的首次启动。
+前四项是这一轮的；后两项是分支里更早的两条 prefill 路径（5.5 和 7.2 节），2026-12-15 补测，
+只有 0% 缓存的两组，所以这张表只列这两组。每格的两个数是 32K / 1K / 0% 和 128K / 1K / 0%：
+
+| 优化 | 总吞吐，扣掉现编的停顿 | TTFT 中位 | TPOT 中位 | 一个 16384 个 token 的 prefill batch 少，ms | decode 的一步（ITL 中位） |
+|:---|:---|:---|:---|:---|:---|
+| FlashKDA | +4.0%，+4.2% | -4.6%，-4.5% | -3.9%，-4.1% | 88，93 | 不变 |
+| All-gather 上限 2 MiB | +3.0%，+4.2% | -5.3%，-4.6% | -2.6%，-4.1% | 116，88 | 不变 |
+| 融合的 KDA decode | +1.6%，+0.5% | -0.6%，-0.8% | -1.7%，-0.5% | 11，14 | -3.0%，-3.2% |
+| 合并的 in-proj | +0.6%，+0.1% | -0.2%，-0.3% | -0.6%，0.0% | 4，7 | -1.1%，-1.2% |
+| Indexer 的行拆分 | +2.7%，+15.0% | -3.6%，-13.5% | -2.6%，-13.3% | 51，345 | 不变 |
+| MoE 的按行分片 | +4.1%，+5.8% | -6.1%，-5.9% | -3.9%，-5.5% | 125，125 | 不变 |
+
+“不变”是变化在 0.2% 以内，也就是两次启动之间的浮动。All-gather 的上限管的是最后两项的
+汇集走哪一种实现，所以它那一行不能和最后两项相加。下面先是前四项的做法和全部读数，最后
+是后两项的。
+
+**怎么测的。** 6 次干净环境的启动：全开，四项全关（`base`），和每次只关一项。每一次都是：
+清掉安装产物和所有 kernel/JIT 缓存（Triton、comgr、`TORCH_EXTENSIONS_DIR`、AITER 的 JIT 目录、
+FlyDSL、pyhip）→ 按评测指南第 2 节重装 → 冷启动 → 官方 `run_perf.sh` 的四组是 server 收到的
+第一批请求 → 冒烟 → 停。kernel 只在 server 自己的启动和 warmup 里、以及 `run_perf.sh` 写明的
+预热请求里编（每个输入长度 4 个；90% 的组另有两个铺缓存的请求），没有别的预热。各次之间只差
+启动时的环境变量，就是 10.1 节的四个开关；indexer 的汇集路径和 `_recompute_w_u` 的固定配置
+没有开关，不在这个对照里。四组是 32K 和 128K 的输入、1K 的输出、0% 和 90% 的缓存命中，每组
+64 个请求、并发 8。一次约 62 分钟。
+
+**`run_perf.sh` 报的数。** 每格是 TTFT 平均 / P90（s），TPOT 平均 / P90（ms），总 tok/s：
+
+| | 32K / 1K / 0% | 32K / 1K / 90% | 128K / 1K / 0% | 128K / 1K / 90% |
+|:---|:---|:---|:---|:---|
+| 全开 | 6.95 / 7.66，44.3 / 46.4，5150.0 | 1.41 / 2.85，27.6 / 28.3，9104.9 | 24.12 / 27.81，106.7 / 115.1，7855.0 | 2.48 / 4.09，34.6 / 35.4，27772.0 |
+| 关 FlashKDA | 7.68 / 11.08，47.2 / 51.4，4815.6 | 1.34 / 2.90，27.6 / 28.5，9109.0 | 25.18 / 27.98，110.2 / 117.3，7596.2 | 2.61 / 4.31，35.1 / 35.9，27331.7 |
+| All-gather 上限用 AITER 的默认值 | 7.33 / 8.11，45.5 / 47.7，5000.7 | 1.38 / 2.88，27.6 / 28.4，9093.1 | 25.44 / 29.12，110.9 / 118.9，7539.4 | 2.62 / 4.43，35.0 / 35.7，27412.0 |
+| 关融合的 decode | 6.98 / 7.63，45.2 / 47.2，5066.8 | 1.32 / 2.82，28.5 / 29.4，8850.1 | 24.35 / 27.87，106.6 / 113.1，7847.7 | 2.50 / 4.22，35.5 / 36.2，27137.3 |
+| 关合并的 in-proj | 6.95 / 7.61，44.6 / 46.7，5121.3 | 1.38 / 2.82，27.9 / 28.7，9005.6 | 24.07 / 27.01，105.8 / 112.4，7913.5 | 2.54 / 4.40，34.9 / 35.6，27517.7 |
+| 四项全关 | 7.94 / 10.51，48.8 / 53.5，4653.0 | 1.43 / 3.04，28.9 / 29.8，8694.5 | 26.44 / 29.60，115.5 / 122.8，7243.2 | 2.72 / 4.53，36.7 / 37.6，26138.2 |
+
+**这些数不能直接两两相除。** DSA 稀疏注意力的 Triton kernel 还有在计时阶段里现编的（9.10 节
+的已知问题，这一轮没有动），每次整个 engine 停 4 到 4.7 s，而且在各次启动里落在不同的组：
+全开的 128K / 1K / 0% 里两次共 8.7 s，四项全关的 32K / 1K / 0% 里两次共 8.1 s，关 FlashKDA 的
+32K / 1K / 0% 里三次共 12.6 s，关融合 decode 的 128K / 1K / 0% 里一次 4.0 s，all-gather 默认值的
+128K / 1K / 0% 里两次共 8.6 s，关 in-proj 的没有。KDA 的 kernel 在 6 次的计时阶段里都没有现编。
+一次停顿打在当时在跑的最多 8 个请求上，抬高那一组的 TTFT 平均和 P90，压低总吞吐，中位数不动。
+所以下面用不随停顿变的读数：官方 benchmark 结果文件里的中位数，server 日志里每个 prefill
+batch 的用时，以及把停顿的秒数从那一组的时长里扣掉之后的总吞吐。后两个是我算的，不是
+`run_perf.sh` 报的。
+
+**每一项的收益**（全开相对于只关这一项）。总吞吐，扣掉停顿；和脚本报的不同时，括号里是脚本
+报的：
+
+| 优化 | 32K / 1K / 0% | 32K / 1K / 90% | 128K / 1K / 0% | 128K / 1K / 90% |
+|:---|:---|:---|:---|:---|
+| FlashKDA | +4.0%（+6.9%） | 0.0% | +4.2%（+3.4%） | +1.6% |
+| All-gather 上限 2 MiB | +3.0% | +0.1% | +4.2% | +1.3% |
+| 融合的 KDA decode | +1.6% | +2.9% | +0.5%（+0.1%） | +2.3% |
+| 合并的 in-proj | +0.6% | +1.1% | +0.1%（-0.7%） | +0.9% |
+| 四项合计 | +8.8%（+10.7%） | +4.7% | +9.3%（+8.4%） | +6.3% |
+
+TTFT 中位。32K / 1K / 90% 不列：它在 6 次里是 0.60 到 0.99 s，由请求怎么拼进同一个 batch 决定，
+不反映代码的速度：
+
+| 优化 | 32K / 1K / 0% | 128K / 1K / 0% | 128K / 1K / 90% |
+|:---|---:|---:|---:|
+| FlashKDA | -4.6% | -4.5% | -5.2% |
+| All-gather 上限 2 MiB | -5.3% | -4.6% | -3.9% |
+| 融合的 KDA decode | -0.6% | -0.8% | -0.3% |
+| 合并的 in-proj | -0.2% | -0.3% | -0.1% |
+| 四项合计 | -9.8% | -9.0% | -9.3% |
+| 全开，s | 5.53 | 17.72 | 1.53 |
+| 四项全关，s | 6.13 | 19.48 | 1.68 |
+
+TPOT 中位。TPOT 里有别的请求的 prefill 插进来的时间，所以 prefill 的两项也让它变小：
+
+| 优化 | 32K / 1K / 0% | 32K / 1K / 90% | 128K / 1K / 0% | 128K / 1K / 90% |
+|:---|---:|---:|---:|---:|
+| FlashKDA | -3.9% | -0.1% | -4.1% | -1.5% |
+| All-gather 上限 2 MiB | -2.6% | -1.0% | -4.1% | -1.1% |
+| 融合的 KDA decode | -1.7% | -3.1% | -0.5% | -2.3% |
+| 合并的 in-proj | -0.6% | -1.1% | 0.0% | -0.8% |
+| 四项合计 | -7.8% | -5.1% | -8.5% | -5.7% |
+| 全开，ms | 45.5 | 27.7 | 111.1 | 35.3 |
+| 四项全关，ms | 49.4 | 29.2 | 121.4 | 37.4 |
+
+Decode 的一步（ITL 中位，相邻两个 token 之间的间隔，不含 prefill 的插入）：
+
+| 优化 | 32K / 1K / 0% | 32K / 1K / 90% | 128K / 1K / 0% | 128K / 1K / 90% |
+|:---|---:|---:|---:|---:|
+| 融合的 KDA decode | -3.0% | -3.0% | -3.2% | -3.1% |
+| 合并的 in-proj | -1.1% | -1.1% | -1.2% | -1.1% |
+| FlashKDA | +0.1% | +0.1% | +0.1% | +0.1% |
+| All-gather 上限 2 MiB | +0.2% | +0.1% | +0.1% | +0.1% |
+| 四项合计 | -4.2% | -4.3% | -4.3% | -4.2% |
+| 全开，ms | 25.88 | 25.74 | 26.67 | 26.42 |
+| 四项全关，ms | 27.03 | 26.91 | 27.86 | 27.58 |
+
+一个请求的 16384 个 token 的 prefill batch 从开始到下一个 batch 开始的用时（server 日志，
+中位，ms）：
+
+| | 32K / 1K / 0% | 128K / 1K / 0% | 全开相对它 |
+|:---|---:|---:|:---|
+| 全开 | 1945 | 1985 | |
+| 关 FlashKDA | 2033 | 2078 | -4.3%，-4.5% |
+| All-gather 上限用 AITER 的默认值 | 2061 | 2073 | -5.6%，-4.2% |
+| 关融合的 decode | 1956 | 1999 | -0.6%，-0.7% |
+| 关合并的 in-proj | 1949 | 1992 | -0.2%，-0.4% |
+| 四项全关 | 2152 | 2183 | -9.6%，-9.1% |
+
+**两次全开之间的浮动。** 全开又从干净环境跑了一次（第 7 次启动，之后接着跑 DeepSWE）。第二次
+相对第一次：
+
+| 读数 | 32K / 1K / 0% | 32K / 1K / 90% | 128K / 1K / 0% | 128K / 1K / 90% |
+|:---|---:|---:|---:|---:|
+| 总吞吐，`run_perf.sh` 报的 | -1.3% | -0.2% | +1.0% | -0.1% |
+| 总吞吐，扣掉停顿 | -0.4% | -0.2% | +0.2% | -0.1% |
+| TTFT 中位 | +0.2% | -2.5% | +0.1% | +0.2% |
+| TPOT 中位 | +0.1% | +0.3% | -0.3% | -0.1% |
+| ITL 中位 | -0.1% | -0.1% | 0.0% | -0.1% |
+| 16384 个 token 的 prefill batch，ms | 1943 对 1945 | | 1985 对 1985 | |
+
+第二次的停顿落在 32K / 1K / 0% 里（一次 3.9 s），第一次的在 128K / 1K / 0% 里，所以脚本报的
+总吞吐两次差到 1.3%，扣掉停顿之后在 0.4% 以内，中位数在 0.3% 以内（32K / 1K / 90% 的 TTFT
+中位除外）。上面几张表里比这个小的格子不算数：FlashKDA 和 all-gather 上限在 32K / 1K / 90% 的
+总吞吐，合并 in-proj 在 128K / 1K / 0% 的总吞吐和它的 TTFT。融合 decode 的 TTFT（-0.3% 到
+-0.8%）只比浮动大一点；它和一个 prefill batch 的用时少 0.6% 到 0.7% 对得上，因为 batch 之间
+插着别的请求的 decode 步。
+
+怎么读：
+
+- **两项 prefill 的优化**（FlashKDA 和 all-gather 的上限）各让一个 16384 个 token 的 batch 快
+  4% 到 6%，体现在 0% 缓存的 TTFT 和总吞吐上；它们不动 decode 的一步（ITL 的 +0.1% 到 +0.2%
+  在两次启动的浮动里）。FlashKDA 的 88 到 93 ms 一个 batch 比 10.2 节 kernel 级的 61 ms 多，
+  多出来的没有拆。
+- **两项 decode 的优化**（融合的 kernel 和合并的 in-proj）让 decode 的一步快 3.1% 和 1.1%，
+  0.8 ms 和 0.3 ms；融合 kernel 的 0.8 ms 和 10.3 节 batch 8 时算出来的 0.68 ms 相符。它们
+  体现在 90% 缓存的组上，那里 decode 占大头。
+- **四项相加和四项全关的对照对得上**：总吞吐的四个单项相加是 9.2%、4.1%、9.0%、6.1%，合计
+  测到的是 8.8%、4.7%、9.3%、6.3%。所以单项的数没有被别的项遮住。
+- **合并的 in-proj 有代价**：每张卡的权重多占 0.10 GB（195.89 到 195.99 GB），KV cache 从
+  1227968 到 1221568 个 token，少 0.52%。换来 decode 的一步快 1.1%。gfx950 上它是默认开的，
+  这里跟它一致。
+- 启动到就绪：FlashKDA 开着的四次是 18 分 10 秒到 18 分 29 秒，关掉的两次是 19 分 27 秒和
+  19 分 28 秒，多出来的是 `chunk_kda` 的预热和 server 自带 warmup 请求里它的一个 kernel 的现编。
+
+**行拆分的两项各自的收益（12-15 补测）。** indexer 的行拆分（5.5 节）和 MoE 按行分片的尾段
+（7.2 节）是分支里更早的提交，这一轮没有改；9.2 节只有它们合在一起的收益。这里在最终代码上
+各补一次对照：
+
+- 这两项没有开关，上游的 gfx950 也没有，所以各用一处不交付的一行改动关掉，其余和全开相同。
+  - 关 indexer 的行拆分：`kimi_k3.py` 里 `tp_split_min_rows` 在 gfx942 上的 1024 改成 `None`。
+    server 日志里 `rows split across attn-TP` 这一行在这次是 0 条，两次全开各 8 条（每个 rank
+    一条）。
+  - 关 MoE 的按行分片：`kimi_k3_amd/moe.py` 的 `_ROW_SHARDED_TAIL_MIN_TOKENS` 从 4096 改成一个
+    到不了的值，2048 个 token 以上的调用回到按列拆分（7.1 节）。所以这一项的对照是按列拆分，
+    不是完全不拆。
+- 流程和上面 6 次相同（清 → 装 → 打上那一行改动 → 冷启动 → `run_perf.sh` 是第一批请求 →
+  停），只跑 0% 缓存的两组。这两组的请求和全开的逐条相同，开跑前都清空缓存；差别是
+  128K / 1K / 0% 前面少了 32K / 1K / 90% 那一组，两次全开在那一组里都没有 1 秒以上的现编。
+- 参照是两次全开（上面的第 1 次和第 7 次）。下面每格的两个数分别是对第一次和对第二次。
+
+`run_perf.sh` 报的数，每格是 TTFT 平均 / P90（s），TPOT 平均 / P90（ms），总 tok/s：
+
+| | 32K / 1K / 0% | 128K / 1K / 0% |
+|:---|:---|:---|
+| 全开，第一次 | 6.95 / 7.66，44.3 / 46.4，5150.0 | 24.12 / 27.81，106.7 / 115.1，7855.0 |
+| 全开，第二次 | 7.22 / 10.25，44.7 / 47.1，5083.3 | 24.00 / 26.85，105.5 / 112.1，7936.5 |
+| 关 indexer 的行拆分 | 7.46 / 11.02，46.3 / 51.0，4916.1 | 27.96 / 31.81，122.0 / 129.9，6865.4 |
+| 关 MoE 的按行分片 | 7.53 / 11.05，46.9 / 51.4，4852.9 | 25.75 / 29.09，112.1 / 119.1，7459.1 |
+
+两次对照的计时阶段里各有 3 次 DSA kernel 的现编：32K / 1K / 0% 里两次（共 8.6 s 和 8.5 s），
+128K / 1K / 0% 里一次（4.1 s 和 4.0 s）。所以和上面一样用不随停顿变的读数。
+
+每一项的收益（全开相对于只关这一项）：
+
+| 读数 | indexer 行拆分，32K / 1K / 0% | indexer 行拆分，128K / 1K / 0% | MoE 按行分片，32K / 1K / 0% | MoE 按行分片，128K / 1K / 0% |
+|:---|---:|---:|---:|---:|
+| 总吞吐，扣掉停顿 | +2.7%，+2.3% | +15.0%，+15.2% | +4.1%，+3.7% | +5.8%，+6.0% |
+| 总吞吐，`run_perf.sh` 报的 | +4.8%，+3.4% | +14.4%，+15.6% | +6.1%，+4.7% | +5.3%，+6.4% |
+| TTFT 中位 | -3.6%，-3.4% | -13.5%，-13.4% | -6.1%，-5.9% | -5.9%，-5.8% |
+| TPOT 中位 | -2.6%，-2.5% | -13.3%，-13.5% | -3.9%，-3.8% | -5.5%，-5.7% |
+| ITL 中位 | +0.1%，0.0% | +0.1%，+0.1% | +0.2%，0.0% | 0.0%，0.0% |
+| 关掉这一项时的 TTFT 中位，s | 5.73 | 20.48 | 5.89 | 18.82 |
+| 关掉这一项时的 TPOT 中位，ms | 46.7 | 128.1 | 47.3 | 117.6 |
+
+一个请求的 16384 个 token 的 prefill batch 的用时（server 日志，中位，ms）：
+
+| | 32K / 1K / 0% | 128K / 1K / 0% | 全开相对它 |
+|:---|---:|---:|:---|
+| 全开（第一次，第二次） | 1945，1943 | 1985，1985 | |
+| 关 indexer 的行拆分 | 1996 | 2330 | -2.6%，-14.8% |
+| 关 MoE 的按行分片 | 2070 | 2110 | -6.0%，-5.9% |
+
+- **indexer 的行拆分随上下文变长而变大。** 每个 batch 在 32K 上少 51 ms，在 128K 上少 345 ms。
+  indexer 的打分和 top-k 的量和上下文长度成正比（5.5 节），不拆时 8 个 rank 各把全部的行算
+  一遍。128K / 1K / 0% 的 TTFT 中位从 20.48 s 到 17.72 s，总吞吐多 15%。
+- **MoE 的按行分片和上下文长度无关。** 两组都是每个 batch 少 125 ms，TTFT 中位少 6%，总吞吐多
+  4% 和 6%。它省的是每个 token 在 93 层里的工作量。
+- 两项都不动 decode 的一步：ITL 的变化在 0.2% 以内，就是两次启动之间的浮动。TPOT 变小是因为
+  别的请求的 prefill 插进来的时间短了。
+- **和上面 all-gather 上限那一行不能相加。** 这两项的汇集现在都交给 RCCL（MoE 的 2 次
+  all-gather，indexer 的等宽 slot；9.4 和 5.5 节），这里的数已经含了它。上限用 AITER 默认值的
+  那次对照量的是这两处汇集换一种实现的差别。
+- **和 9.2 节合在一起测的数量级对得上。** 两项相加是 +6.8% 和 +20.8%，9.2 节是 +4.1% 和
+  +16.4%，多出 2.7 和 4.4 个点；9.2 节那次还没有 all-gather 的上限，这一项后来单独量是 +3.0%
+  和 +4.2%。两次的代码、缓存状态和读数都不同，只能比量级。
+- 限制：每个对照只跑了一次；90% 缓存的两组没有分开测；对照用的那一行改动不在交付的代码里，
+  跑完已撤回。
+
+### 10.7 检查和精度
+
+下面是 10.6 节全开的那一次干净启动上做的，快测的四组之后没有重启。
+
+- **启动。** 从启动到 `fired up` 18 分 13 秒：权重 187 s，decode graph 的捕获 746 s（AITER 和
+  FlyDSL 在这期间编 kernel），FlashKDA 的预热 7 s。日志里有
+  `KDA prefill runs AITER's FlashKDA (gfx942).`；`cutoffs ... AG 2097152` 每个 rank 一行，启动
+  脚本没有设这个变量；`max_total_num_tokens=1221568`；没有 Traceback。AITER 的
+  `No tuned Triton config` 只剩两个名字，`chunk_delta_attn_fwd_kernel_intra_token_parallel` 和
+  `flash_kda_gluon_plan`，都不是 gfx942 上 FlashKDA 会跑的 kernel。
+- **计时阶段里的现编。** server 把启动之后编了 1 s 以上的 Triton kernel 记成
+  `Triton kernel '<name>' took <n> s to compile after serving started`。`run_perf.sh` 现在在每组
+  计时的前后数这种行，有新增的组列在 `late_compiles.txt` 里并在结尾打印，读表的人知道哪一行
+  带了停顿。这一次 server 从启动到停一共 103 行，全是 DSA 稀疏注意力的三个 kernel
+  （`_sparse_mla_fwd_split_dim_kernel` 63 行、`_sparse_mla_split_k_kernel` 32 行、
+  `_sparse_mla_fused_kernel` 8 行；一次编译 8 个 rank 各记一行）：63 行在 server 自带的 warmup
+  请求里，就绪之前；8 行在 32K 的 90% 那一组铺缓存的请求里，不计时；16 行在计时的
+  128K / 1K / 0% 里（4.0 s 和 4.7 s）；8 行在冒烟里；8 行在 GPQA 里。KDA 的 kernel 一行也没有：
+  FlashKDA 的 12 个变体都在启动时编完。
+- **冒烟**（`utils/smoke_test.py`）：4 项都过。
+- **logprob**（`utils/check_logprobs.py`，8 个约 40K token 的 prompt 的首 token）。同一个 server
+  上的两遍 dump 互相比：首 token 的 top-1 8 个都相同，`|dlogprob|` 平均 0.169，过（线是
+  0.25）。和 10.6 节其余 5 次启动的 dump 比：对四项全关 0.206，对关 FlashKDA 0.196，对
+  all-gather 默认值 0.223，对关融合 decode 0.234（top-1 7 / 8），都过；对关 in-proj 0.254，
+  超线 0.004。差最大的两个恰好是开关碰不到首 token 路径的（融合的 decode 只在 decode 里；
+  合并的 in-proj 只接 256 个 token 以内的调用，这些 prompt 的 prefill batch 是 16384、16384 和
+  约 8800 个 token），所以 0.23 到 0.25 是两次启动之间的噪声水平，同一个 server 的两遍之间是
+  0.15 到 0.21。这一轮的 dump 是按 `--top 20` 存的，线是按默认的 `--top 5` 定的，上面的数是
+  把 dump 截到每个位置的前 5 名之后用同一个脚本的 `diff` 算的。
+- **GPQA-Diamond**（`run_gpqa.sh`，EvalScope，198 题，`--eval-batch-size 32`，模型卡的采样
+  设置）：答对 188 题，EvalScope 报告的分数是 0.9495（它的表格打印 95%）。官方的数是 94.2%；
+  这台机器上之前两次是 187（12-09，16 并发）和 185（12-11，32 并发）。和 12-11 的那次逐题
+  比：两次都错的 8 题，只有 12-11 错的 5 题，只有这次错的 2 题，所以三次的差在采样的随机性
+  之内，没有看到 kernel 的改动带来的变化。198 个回答都是正常结束的（`finish_reason` 是
+  `stop`），一共生成 120 万个 token，最长的一个 64175 个 token；43 分 16 秒。
+- **prefill 和 decode 的一致性**（`utils/check_prefill_decode.py`）。这一项是在第二次全开的
+  干净启动上做的，在它的快测和冒烟之后。8 个 1500 到 4500 个 token 的 prompt，各贪心生成
+  128 个 token，再把生成的 token 当 prefill 的输入重算一遍，比两边的 logprob：
+
+  | 模式 | prompt 数 | 平均 KL | 单个 prompt 最大的 KL | logprob 之差的最大绝对值 |
+  |:---|---:|---:|---:|---:|
+  | `match` | 8 | 1.5e-3 | 2.8e-3 | 0.39 |
+  | `prefill_cache_hit` | 8 | 1.5e-3 | 3.1e-3 | 0.60 |
+  | `decode_cache_hit` | 6 | 3.6e-3 | 1.0e-2 | 2.10 |
+
+  三个平均都在评测指南给的 1e-3 到 4e-3 之内；12-11 的代码是 1.7e-3、2.4e-3、2.9e-3，
+  `365809c7af` 是 2.2e-3、1.5e-3、3.1e-3（9.8 节）。**有一处没有查清**：`decode_cache_hit`
+  的 768 个 token 里有一个，prefill 给它的 logprob 比 decode 时低 2.10。按脚本的估计量算，
+  这一个 token 给它所在的 prompt 贡献 9.6e-3 的 KL，也就是那个 1.0e-2 几乎全是它；去掉它，
+  这个模式的平均是 2.0e-3。这个模式的第二轮是从 decode 时留下的 KDA 状态快照接着算的，
+  所以还不能排除是这一轮的改动带来的。同一个读数在 12-11 的代码上是 1.31，在 `365809c7af`
+  上是 0.70。只跑了一遍，脚本只输出汇总，是哪个 prompt 的哪个位置没有看。
+- **DeepSWE**（`run_deepswe.sh`：EvalScope 的 `deep_swe`，v1.1 的 113 题，8 题同时跑，agent 是
+  mini-swe-agent，模型卡的采样设置）。在第二次全开的干净启动上，接在上面一项之后，同一个
+  server，一次跑完，没有补跑。EvalScope 的报告：有结果的 110 题里通过 86 题，分数 0.7818
+  （表格打印 78.2%），结尾提示 `score computed from 110/113 successful samples; 3 errored`。
+  出错的三题是 `yaegi-go-embed-directives`、`bandit-incremental-cache-control` 和
+  `httpx-multipart-response-parsing`，都是公共 ECR 拒绝拉取任务镜像（`toomanyrequests: Rate
+  exceeded`），agent 没有开始；把它们算作失败是 86 / 113 = 76.1%。7 小时 28 分，server 收到
+  5742 个请求。这期间 server 的日志里没有 Traceback；`to compile after serving started` 从
+  启动到停一共 111 行，全是 DSA 稀疏注意力的三个 kernel。跑之前临时把主机的
+  `fs.inotify.max_user_instances` 从 128 调到 8192、给 Pier 的 compose 文件加了 nofile 的上限
+  （评测指南第 1 节），跑完都恢复了。模型卡的 75.5 是用 Claude Code 做 agent 测的，不是同一种
+  测量。
+
+### 10.8 没做的和已知的限制
+
+- **DSA 稀疏注意力的 Triton kernel 仍然在第一次用到时编。** 新装的环境里，server 就绪之后的
+  头几个小时会有几次 4 到 4.7 s 的停顿（10.6 和 10.7 节），由某个 decode batch 大小或某种收尾
+  chunk 第一次出现触发；编过之后进 Triton 的磁盘缓存，下次启动不再编。这一轮没有动它。
+- **36 组在 12-15 用最终的代码测了，但是分三次干净启动拼起来的**，没有不中断地跑过一遍
+  （10.9 节）。
+- **Indexer 的汇集路径没有在干净环境里单独对照。** 它没有开关。12-14 在单独的测量里，它让
+  每个 batch 的 kernel 时间多 0.6%（5.5 节）；保留它是为了和 gfx950 走同一条路径。
+- **AITER 的改动没有在 gfx950 上验证**（10.2 节）。1 x 12288 这个形状上分段门槛的自动选择比
+  钉死的最优慢 8%。
+- **适配层没有 SGLang 的单元测试。** `kda_gfx942_prefill.py` 靠 `bench_kda_prefill.py` 的数值
+  对照、AITER 那边的单元测试和 10.7 节的端到端检查。
+- **`chunk_kda` 的几个 autotune kernel 留着进程里第一次调用选出的配置**，这是从三次对照里推
+  出来的（10.2 节末尾），没有读 Triton 的代码确认。它现在只是后备路径。
+- **稀疏注意力的 single-pass kernel 也是这样，而且它在主路径上**（12-15，读过 Triton 3.8.0 的
+  autotune 代码并量过，5.3 节的补充）：配置按启动预热那次 356-token 的调用选，在 16384 个
+  token 的 chunk 上比最快的配置慢约 26%，一个 batch 约 25 ms（1.7%）。没有改。
+- **FlashKDA 端到端一个 batch 省 88 到 93 ms，kernel 级算出来是 61 ms**，差的 30 ms 左右没有拆。
+- **logprob 检查在两次启动之间的余量很小。** 同一份代码、两次启动之间首 token 的
+  `|dlogprob|` 平均到 0.23 到 0.25，判定线是 0.25。它能看出 top-1 变了这一类的错，分不出
+  更小的数值差。
+- **GPQA 只跑了一遍。** 这台机器上三次的结果是 185 到 188 题，一遍和一遍之间差 3 题以内说明
+  不了什么。
+- **`decode_cache_hit` 里一个 token 的差异没有查清**（10.7 节）。要把这个检查重复几遍、逐个
+  token 导出来，再分别关掉融合的 decode、合并的输入投影和 FlashKDA 对照，才能说它是噪声
+  还是这一轮带来的。
+- **DeepSWE 只跑了一遍，113 题里 3 题没有结果**（镜像仓库限流）。分数按这一次跑完的结果报，
+  没有结果的题不补跑：拼起来的分数不容易复现。这台机器上没有同一套设置下别的代码的分数
+  可比（12-12 的那次是在调高两个限制之前跑的，不作数），所以这个分数只是全开配置的一个
+  读数，不能用来说某一项优化对精度有没有影响。
+- 融合的 decode 生效时日志里没有正面的一行（10.3 节）。
+- **KDA 的两项优化都要求递归状态是 FP32，BF16 的状态没有在 gfx942 上跑过。** 状态的精度由
+  `--mamba-ssm-dtype`（`float32`、`bfloat16`、`float16`）定：不给时读 checkpoint 的配置，再
+  没有就是 `float32`。启动脚本给的是 `float32`，这个 checkpoint 的配置里没有这一项，不给时
+  也是 `float32`，所以一直是 FP32：server
+  日志里每个 rank 的状态池是 7.63 GB（151 个 slot x 69 层 x 12 个 head x 128 x 128 x 4 字节），
+  短卷积的状态是 BF16，0.27 GB。上游的 cookbook 把 `bfloat16` 当作省显存的手段（状态池减半），
+  并提醒要重新验证精度。在这个分支上指定 `bfloat16` 会这样：
+  - FlashKDA 不接（适配层要求 FP32 的状态），prefill 回到 `chunk_kda`。
+  - 融合的 decode kernel 不启用（它只收 FP32 的状态），decode 回到没融合的四个 kernel，日志里
+    有一行 `Kimi-K3 fused KDA decode not armed`。
+  - 启动时的预热跟着状态的精度走（12-16 改的）：`kda_gfx942_prefill.preload` 在状态不是 FP32
+    时不预热 FlashKDA，改成预热 `chunk_kda`，也不再打出 `KDA prefill runs AITER's FlashKDA
+    (gfx942).`。单卡上用一个小的状态池各试了一次：BF16 时返回 False，`chunk_kda` 的预热跑完
+    用了 36 s；FP32 时返回 True。BF16 的状态仍然没有在 server 里跑过。
+  - 启动脚本现在显式写了 `--mamba-ssm-dtype float32`，和不写时的取值相同，为的是说明这两个
+    kernel 要 FP32 的状态。带着这个参数的 server 没有重新起过，只检查了参数能被解析。
+
+### 10.9 干净环境下的 36 组（12-15，分三次启动）
+
+评测指南第 4 节的表现在是这一轮最终代码的 36 组：sglang `365809c7af` 加工作区的改动（源码
+diff `2b40bb6dc110100b`），AITER `3e84e1616d` 加工作区的改动。官方的 `./run_perf.sh`，默认
+参数，`numa_balancing` 是 0。
+
+**它是三次干净启动拼起来的。** 扫描两次被叫停去查 KDA prefill kernel 在 server 里的速度
+（11.4 节、附录 A）。每一段都重新清掉 kernel 缓存和编译产物、按指南第 2 节重装、首次启动，
+再用 `OUT=<同一个目录> ./run_perf.sh` 续跑（已有结果的组跳过），benchmark 的请求是 server
+就绪后收到的第一批请求。
+
+| 段 | 时间（UTC） | 组 | 启动到就绪 | radix tree | 最满的卡最低空闲显存 |
+|:---|:---|:---|---:|:---|---:|
+| 1 | 06:29 到 07:38 | 11 组：32K 的 512、1K 全部，2K 的 cache 0/30/60% | 18 分 26 秒 | 8 个 rank 都是 Python | 11.10 GiB |
+| 2 | 08:40 到 08:57 | 2 组：32K/2K 的 cache 90%，64K/512 的 cache 0% | 18 分 33 秒 | 8 个 rank 都是 Python | 10.40 GiB |
+| 3 | 12:35 到 16:41 | 23 组：64K 余下的 11 组，128K 的 12 组 | 20 分 4 秒 | rank 7 是 Rust，其余 7 个是 Python | 6.50 GiB（128K 的第一组） |
+
+- 三段之间 SGLang 的源码相同；AITER 只有两处 docstring 的措辞不同（“只在 gfx942、304 CU
+  上测过”那一句），kernel 和行号没有变。
+- 启动命令：第 1 段是在 `launch_tp8_server.sh` 加上两个占位参数
+  （`--linear-attn-prefill-backend triton`、`--linear-attn-decode-backend triton`，07:59）
+  之前跑的。这两个参数写的就是不给时 SGLang 自己解析出来的值：日志的 `server_args` 里
+  第 1 段两项是 `None`，第 2、3 段是 `'triton'`，三份日志里都有
+  `KDA prefill runs AITER's FlashKDA (gfx942).`，跑的 kernel 相同。
+- 第 3 段里 rank 7 抢到了 Rust 工具链，现编了 Rust 的 radix tree（96 秒，所以这次启动多
+  1.5 分钟），其余 7 个 rank 回落到 Python 实现。这是框架自己的选择，我们没有加任何步骤。
+  9.1 节在 4 组上没有测出两种实现的差别；一个 rank 用 Rust、七个用 Python 这种组合没有
+  单独对照过。第 3 段的 cache 命中率、冒烟和一致性检查都正常。
+- 用时：36 组加每种输入长度一次 warmup，合计 5 小时 33 分（12-11 那次 5 小时 42 分）；
+  36 组 benchmark 自己计的时长合计 314.7 分钟（12-11 是 323.8 分钟，少 2.8%）。
+- 数据和逐段的说明在 `logs/perf/tp8_20261215_0628/`（`RUN_NOTES.txt`）。
+
+和 12-11 的表（9.9 节）逐组相比（平均，括号里是范围）：
+
+| 范围 | TTFT 平均 | TPOT 平均 | TPOT P90 | 总 tok/s |
+|:---|:---|:---|:---|:---|
+| 36 组 | -2.3%（-5.3% 到 -0.2%） | -3.1%（-5.7% 到 -1.1%） | -3.0%（-11.5% 到 +3.1%） | +3.1%（+1.2% 到 +6.0%） |
+| 两次都没有现编停顿的 29 组 | -2.3%（-5.3% 到 -0.2%） | -3.2%（-4.6% 到 -1.8%） | -3.2%（-4.6% 到 -1.8%） | +3.3%（+1.9% 到 +4.3%） |
+| 其中 32K 的 9 组 | -2.3% | -3.8% | | +3.8% |
+| 其中 64K 的 9 组 | -2.8% | -3.3% | | +3.4% |
+| 其中 128K 的 11 组 | -1.9% | -2.8% | | +2.8% |
+| 其中 cache 30% 的 9 组 | -1.9% | -2.9% | | +2.9% |
+| 其中 cache 60% 的 9 组 | -3.1% | -3.1% | | +3.3% |
+| 其中 cache 90% 的 9 组 | -2.0% | -3.9% | | +4.0% |
+
+- 36 组的总吞吐都高了。**逐组的差里混着现编停顿落在哪一组**：12-11 那次 32K/512、cache 0%
+  里有两次 3.9 s 的现编，这次没有，所以它的 +6.0% 和 TPOT P90 的 -11.5% 偏大；这次
+  32K/1K、32K/2K、64K/512、64K/1K、64K/2K 的 cache 0% 五组里各有一次（见下），其中两组的
+  TPOT P90 反而高了（+3.1%、+1.5%）。去掉任何一次带停顿的 7 组，剩下 29 组的总吞吐多 1.9%
+  到 4.3%，平均 3.3%。
+- cache 命中越高、输入越短，收益越大：这一轮让 decode 的一步变快了，而 prefill 里 KDA 只占
+  一个 batch 的 kernel 时间的 4% 左右（附录 A、11.8 节）。8 个请求同时 decode 时 ITL 的
+  中位数是 25.6 到 26.8 ms（12-11 是 26.8 到 28.0 ms）；128K/512、cache 0% 那组同时 decode
+  的只有 4 个，是 23.2 ms（12-11 是 24.2 ms）。
+- 参考线（TPOT 平均 50 ms、P90 70 ms，只是参考）：两次都是 21 组在线内，是同样的 21 组。
+- **计时阶段里的现编。** 每次启动在跑组的过程中都会现编 DSA 稀疏注意力的 decode kernel
+  （`_sparse_mla_split_k_kernel` 的两种特化、`_sparse_mla_fused_kernel`），每次 3.9 到 4.6 s，
+  8 个 rank 同时。三次启动合起来，落在计时阶段里的有 5 组（上面那五组，
+  `late_compiles.txt`），另有 3 次落在每组之前不计时的两个请求里。64K 的三组是重启带来的
+  重复：不中断的一遍只有一次启动，同一种特化只编一次。按第 1 段的情况推断，不中断地跑
+  一遍会有两组带停顿（32K/1K 和 32K/2K 的 cache 0%）；**这一点没有测过**。KDA 的 kernel 在
+  就绪之后没有现编，`device-loaded after serving started` 是 0 行。
+- **检查。** 第 3 段扫完之后在同一个 server 上：冒烟 4 项都过；`check_prefill_decode.py`
+  跑了三遍，平均 KL 在 `match` 模式是 1.5e-3 到 1.9e-3，`prefill_cache_hit` 是 1.7e-3 到
+  1.8e-3，`decode_cache_hit` 是 2.5e-3 到 3.0e-3，都在指南给的 1e-3 到 4e-3 之内；三遍都
+  没有 `|dlogprob|` 超过 1.0 的 token，最大的是 0.82（10.7 节记的那个 token 的差异这三遍
+  没有出现）。
+- 第 3 段的 4 小时全程采了 8 张卡的频率、功耗和温度，见附录 A.10。
+
+## 11. KDA 这条线的汇总：`chunk_kda` → FlashKDA → 调优和预热 → 对照 GDN 的做法
+
+KDA 的工作按时间散在第 2 节、9.5 到 9.10 节和 10.2 到 10.8 节里。本节把它们按一条线串起来：
+起点是什么，每一步为什么做、做完是多少，最后为什么停在现在这两个 kernel 上。完整的表和做法
+留在原来的小节里，这里只放结论和关键的数；那里没有的数在用到的地方写明来源。11.6 节（对照
+GDN 的做法）是别处没有的。
+
+### 11.1 结论
+
+- **Prefill 用 AITER 的 FlashKDA。** gfx942 上每个 prefill batch 都走它，带 gfx942 的配置、
+  分段门槛和 kernel 内的快照，这三项是 12-14 在 AITER 里做的。它不可用时退回 SGLang 的
+  `chunk_kda`，记一条 warning，不报错。
+- **Decode 用 SGLang 仓库里融合的 HIP C++ kernel**，就是上游给 gfx950 用的那个，放行给
+  gfx942。
+- **预热不需要用户做任何事。** server 启动时调一次 AITER 自己的 warmup，12 个变体，空缓存下
+  单进程 10.6 s；7 次干净环境的启动里，KDA 的 kernel 没有一次落在计时阶段里编。
+- **对照过、没有采用的**：照 GDN 的 PR 把 `chunk_kda` 的状态扫描换成 FlyDSL 的 kernel（整条的
+  下界仍是 FlashKDA 的 1.5 到 1.8 倍，11.6 节）；仓库里 vendored 的 FlyDSL 融合 decode（比
+  HIP C++ 慢 12% 到 32%）；AITER 的 Triton `fused_kda_decode`（比不融合的慢 4% 到 24%）。
+- **端到端**（干净环境，11.8 节）：FlashKDA 让 0% 缓存的两组总吞吐多 4.0% 和 4.2%，TTFT 中位
+  少 4.5% 到 5.2%；融合的 decode 和合并的输入投影让 decode 的一步快 3.1% 和 1.1%。
+
+每一步之后 KDA prefill 的 delta rule 是多少。12 个 head，一张 MI325X，每层一次调用的 GPU
+时间，us。前三行是 `utils/bench_kda_prefill.py` 量的（本目录的脚本，不是官方工具），最后一行
+是估的下界：
+
+| 阶段 | delta rule 跑什么 | 1 x 16384 | 9170 + 7214，2 个快照 | 5 x 3277 | 5 x 3277，5 个快照 |
+|:---|:---|---:|---:|---:|---:|
+| 起点 | SGLang 的 `chunk_kda`，7 个 Triton kernel | 1511 | 1088 | 780 | 784 |
+| 第一版，12-11 | FlashKDA，后备配置，适配层在快照处切 batch | 773 | 884 | 894 | 1183 |
+| 最终，12-14 | FlashKDA，gfx942 的配置，kernel 内写快照 | 633 | 639 | 469 | 468 |
+| 没有采用 | `chunk_kda` 换上 FlyDSL 的状态扫描，下界 | 1159 | 945 | 782 | 没有量 |
+
+- `chunk_kda` 一行是 12-14 那次运行的数；12-11 和第一版一起量的那次是 1552、1132、834、830。
+- 第一版的后两列比 `chunk_kda` 慢，这类 batch 当时留在 `chunk_kda`。
+- 最终版在 22 种 batch 上都比 `chunk_kda` 快，1.27 到 2.71 倍。一个层每个 16384 个 token 的
+  chunk 省 0.88 ms，69 个 KDA 层合计 61 ms。
+
+### 11.2 起点：SGLang 的 `chunk_kda`
+
+- **算的是什么。** 93 层里 69 层是 KDA。每层在 prefill 里做一次 delta rule 的递推：每个请求
+  每层每个 rank 有一个 `[12, 128, 128]` 的 FP32 状态，沿序列一路更新。
+- **`chunk_kda` 怎么算。** 64 个 token 一个 chunk，7 个 Triton kernel 接成流水线（名字见
+  第 2 节）。kernel 之间的中间量都写进显存再读回来，包括每个 chunk 开头的状态 `h`。状态扫描
+  （`chunk_gated_delta_rule_fwd_kernel_h_blockdim64`）沿 chunk 串行：一条 16384 个 token 的
+  序列要走 256 步，一个 rank 只有 12 个 head 能并行。
+- **花多少。** 每层一个 16384 个 token 的 chunk 1.5 ms，69 层 104 ms；其中状态扫描 0.93 ms，
+  约六成（11.6 节的表）。8 张卡的 trace（两条 32K 的 prompt，rank 0）里，delta rule 这一段是
+  1051 ms，占 prefill kernel 时间 13.52 s 的 7.8%（9.6 节）。
+- **快照。** KV cache 按 token 存，任何前缀都能复用；KDA 的状态是累积的，要从长度 L 的前缀
+  接着算，就得有恰好在 L 处的状态。缓存的前缀是 64 的倍数，所以长度不是 64 的倍数的请求，
+  prefill 要顺手留下它最后一个 64 token 边界上的状态。`chunk_kda` 本来就算出每个 chunk 开头
+  的 `h`，快照只是多存其中一个。后面两步的做法都绕不开这一点。
+- **现编。** 它有几个 kernel 在 AMD 上带 autotune（`_recompute_w_u` 和
+  `chunk_gla_fwd_kernel_o` 各 36 个候选配置），第一次用到时逐个现编，上游没有给 AMD 预编。
+
+### 11.3 第一步（12-11）：接入 FlashKDA 的第一版
+
+**FlashKDA 是什么。** AITER 的 `chunk_kimi_delta_attn` 在 gfx942 上的快路径，3 个 Triton
+kernel，32 个 token 一个 chunk：
+
+- `_flash_kda_prepare_kernel` 对 chunk 并行：q 和 k 的 L2 norm、门控和它的累积、beta 的
+  sigmoid、每个 chunk 的三角求逆，结果放进每个 chunk 的工作区。
+- `_flash_kda_segment_kernel` 在一段里沿 chunk 串行：递推和输出投影在同一个 kernel 里，状态
+  整段留在寄存器里，不像 `chunk_kda` 那样每个 chunk 把 `h` 写进显存、再由输出 kernel 读回。
+- 长序列切成定长的段并发算。一段的状态更新对它的起始状态是仿射的
+  （`h' = A_seg h + b_seg`），同一个 kernel 先算出每段的 `A_seg` 和 `b_seg`，
+  `_flash_kda_seg_scan_kernel` 用段数那么多步把各段真实的起始状态接出来，最后一趟重跑各段、
+  写输出。
+
+单条长序列上它快，主要靠第三条：12 个 head 不分段时 segment kernel 只有 96 个 block，
+MI325X 有 304 个 CU，大半空着；16384 个 token 分成 16 段之后是 1536 个 block。AITER 自己的
+benchmark 里（12-14 调完之后），1 x 16384 钉成不分段是 1.19 ms，分段是 0.66 ms，`chunk_kda`
+是 1.5 ms。多条序列的 batch 本来就占得满 GPU，不分段，快在前两条。
+
+**接入。** 新文件 `kernels/ops/attention/linear/kda_gfx942_prefill.py`，一个 fail-closed 的
+适配层：`TritonKDAKernel.extend` 在 ROCm 上先试 gfx950 的 kernel，再试它，它返回 `None` 的
+调用照旧走 `chunk_kda`。SGLang 只经 AITER 的公开入口调 kernel，没有新的 SGLang 环境变量。
+
+**第一版要绕开四处**（9.5 节）：
+
+- 状态池 7.63 GB；存储超过 2 GiB 的张量 Triton 另编一个变体，所以先把状态取进一个小 buffer。
+- FlashKDA 在 gfx942 上不能写快照（只有 gfx950 的 Gluon 路径能），所以在快照处把 batch
+  切开，一刀多一次 launch。
+- 它的 kernel 按 batch 的布局特化出 34 个变体，AITER 自带的 warmup 只编其中 14 个，所以
+  SGLang 里放了一张布局表去编。
+- 留给 `chunk_kda` 的 batch 也要预编。
+
+**第一版测到的。**
+
+- 单条长序列快一倍：1 x 16384 从 1552 到 773 us。
+- 带快照的多序列 batch 反而慢：5 x 3277 带 5 个快照要 `chunk_kda` 的 1.43 倍时间，8 x 2047
+  带 8 个快照要 1.84 倍，因为每条序列切一刀、launch 是串行的。所以适配层只接“一条序列占了
+  一半以上 token、刀数不超过 2”的 batch，其余留在 `chunk_kda`。
+- 8 张卡的 trace 里 delta rule 这一段从 1051 到 599 ms，-43%（9.6 节）。
+- 端到端单独开关 FlashKDA（12-14 测的，开和关各起一次 server，热缓存，非正式，别的小节
+  没有）：TTFT 平均在 32K / 1K / 0%、128K / 1K / 0%、128K / 1K / 90% 上少 6.4%、3.6%、
+  3.0%，总吞吐多 1.7%、3.3%、1.2%，32K / 1K / 90% 不变；一个约 16K token 的 prefill batch 省
+  57 到 75 ms。
+
+**留下三个问题**（9.10 节）：AITER 的日志里 FlashKDA 的每个 kernel 都是
+`No tuned Triton config ... using fallback`，跑的是没调过的后备配置；快照靠切 batch，多序列的
+batch 用不上它；预热的布局表放在 SGLang 里，却是按 AITER 内部怎么特化推出来的，空缓存下预编
+要 103 s。
+
+### 11.4 第二步（12-14）：在 AITER 里调 FlashKDA，补上 kernel 内的快照
+
+三个问题都改在 AITER 里（分支 `kimi-k31-pro-gfx942`，5 个文件），做法和完整的表在 10.2 节。
+
+- **先确认它没调过。** AITER 自己的 benchmark（`bench_flash_kda.py --k3-tp8`，官方脚本，
+  未改；26 个 K3 TP8 的 prefill forward）：原样 0.7400 ms，打开官方的自动调优开关
+  （`CHUNK_DELTA_ATTN_TRITON_AUTOTUNE=1`）是 0.6654 ms。gfx942 的配置文件里没有 FlashKDA 的
+  条目，gfx950 的是调过的。
+- **第一次尝试是错的。** 只给 segment kernel 发布一个单级流水的配置，这 26 个 forward 的平均
+  到了 0.6512 ms，但不分段的 launch 变慢了（1 x 1664 从 0.143 到 0.232 ms；4 x 4096、16 个
+  head 从 0.605 到 0.803 ms）。这 26 个 forward 全是分段的，自动调优碰不到不分段的 launch。
+  这个配置撤掉了。
+- **量出来的规律：流水级数看网格的占用率。** 每个 CU 不到 1 个 block 时，单级比两级慢 1.43
+  到 1.75 倍；每个 CU 3.8 个 block 以上时，单级快 11% 到 21%；交点在 2.5 上下。所以发布两套
+  调度，每个 CU 2.5 个 block 以上的 launch 用单级的。为什么是这个规律没有查。
+- **分段门槛按实测重定。** 分段把一趟变成三趟，换来最长那条序列的串行深度变浅。实测：一条
+  长序列分段快四成多；两条等长的打平；三条及以上等长的不分段快 16% 到 51%；最长的序列不到
+  2560 个 token 时，分段的固定开销盖过收益。原来的启发式只看序列条数，6 条以内都分段。
+  发布的两个数是 `MIN_CHUNKS: 80` 和 `MAX_BLOCKS_PER_CU: 0.36`。18 个校准形状里 17 个的自动
+  选择和钉死的最优相差 1% 以内，1 x 12288 慢 8%。
+- **kernel 内的快照。** Triton 路径的最后一趟在快照点把状态写出去，条件和 gfx950 Gluon 路径
+  的逐条相同。适配层不再切 batch，`chunk_kda` 的 `track_state` 直接对应 AITER 的
+  `checkpoint_state`。
+- **不再按张量特化。** 三个 kernel 不按大小、stride、对齐和状态张量是否超过 2 GiB 各编一个
+  变体，34 个变体变成 12 个；状态池直接传给 AITER，不用先取进小 buffer。稳态速度不变，
+  12-15 单独对照过（本节末尾“特化对不特化”）。
+- **调优值都在 JSON 里**（`configs/gfx942/triton/attention/chunk_delta_attn/DEFAULT.json`），
+  Python 里没有架构常数。没发布新键的架构走原来的代码路径；**没有在 gfx950 上验证**。
+
+**结果。**
+
+- AITER 的官方 benchmark：26 个 forward 的平均从 0.7400 到 0.6555 ms，-11.4%；1 x 16384、
+  12 个 head 从 0.7545 到 0.6604 ms；4 x 4096、16 个 head 从 0.9711 到 0.6121 ms。
+- AITER 的单元测试 `test_flash_kda.py`：106 个通过，10 个跳过（只适用于 gfx950 和 gfx1250
+  的）。原来在 gfx942 上跳过的四组快照用例现在在 gfx942 上跑。
+- 经适配层（`bench_kda_prefill.py`）：22 种 batch 全部比 `chunk_kda` 快，1.27 到 2.71 倍，
+  第一版输的三类都赢了（11.1 节的表）。所以适配层去掉了按 batch 形状的分流：gfx942 上每个
+  prefill batch 都走 FlashKDA，留给 `chunk_kda` 的只有 FlashKDA 不覆盖的调用（spec decode、
+  带静态 chunk 表的 prefill graph、要返回每个 chunk 的 `h`、dtype 或形状不是这个模型的）和
+  FlashKDA 不可用的时候。
+
+**特化对不特化（12-15 的对照）。** 不特化是为了少编变体；它会不会让 kernel 变慢，单独量了
+一次。两个 arm 只差三个 kernel 的装饰器：`spec` 是 AITER HEAD 的写法（Triton 按整数是否为
+1、是否 16 的倍数、指针是否对齐、存储是否不超过 2 GiB 各编一个变体），`nospec` 是现在的
+写法。各跑 3 遍，交替着跑，GPU 0，空的 Triton 缓存。
+
+| benchmark | 行数 | `nospec` / `spec`，几何平均 | 单行范围 |
+|:---|---:|---:|---:|
+| AITER 官方 `bench_flash_kda.py --k3-tp8` | 26 | -0.02% | -0.2% 到 +0.4% |
+| AITER 官方 bench 的默认形状 | 13 | +0.07% | -0.4% 到 +0.4% |
+| 自写脚本，小状态池（一层，113 MiB） | 22 | -0.14% | -4.2% 到 +1.8% |
+| 自写脚本，server 的状态池（7.63 GiB），固定用一层 | 22 | +0.05% | -2.2% 到 +1.7% |
+| 自写脚本，server 的状态池，逐层轮换 | 22 | -0.03% | -1.2% 到 +2.0% |
+
+- 官方 bench 26 个 forward 的平均：`spec` 0.6519 ms，`nospec` 0.6518 ms。
+- 22 种 batch 的输出和状态的校验和在 6 遍里完全相同。
+- 生成的代码不同：特化时状态和快照的读写是 buffer op，不特化时是普通的 store；状态每个
+  program 只读写一次，所以量不出差别。
+- 变体：`spec` 在 warmup 里编 24 个（16.7 s），跑完 22 种 batch 之后是 42 个，多出来的 18 个
+  里 15 个是因为状态池超过 2 GiB；`nospec` 12 个（8.7 s），之后不再编。
+- **server 的大状态池。** `nospec` 在三种池上跑的是同一份机器码。对小池，固定用大池的一层
+  慢 0.63%（几何平均，最多 2.0%），逐层轮换慢 1.16%（最多的一行是 64 条 128-token 序列的
+  batch，5.7%，每次调用读写各 50 MB 的冷状态）。1 x 16384 三种池是 649.6 / 651.4 / 648.0 us。
+  5.4 节稀疏 MLA 那种“池超过 2 GiB 就慢 3 倍”的情况在这里没有。
+- `chunk_kda` 对池的大小同样不敏感（1 x 16384：1502 / 1502 / 1502 us），FlashKDA 对它在
+  三种池上是 1.24 到 2.75 倍。
+- 自写脚本的绝对值有 2% 到 3% 取决于前一次测量是什么（FlashKDA 紧跟在 `chunk_kda` 后面量时
+  1 x 16384 是 632 us，单独量是 648 到 651 us），原因没有查；两个 arm 的顺序相同。
+
+**拿 server 里的 trace 核对 bench（12-15；差距来自功耗上限下的降频，加上负载轻重交替时时钟的起伏）。**
+用最终代码起 server，官方
+`run_profile.sh` 录两个 32K 请求，rank 0 有 9 个 prefill batch（8 个 16384 token 左右，1 个
+407 token）。官方 triage 里 `_flash_kda_segment_kernel` 322.20 ms / 1725 次、
+`_flash_kda_prepare_kernel` 149.15 ms / 621 次，launch 数和 batch 的布局对得上。再用自写的
+小脚本把 trace 里这三个 kernel 的事件按层拆开，和单卡 bench（自写脚本，同一条调用路径、
+server 的状态池逐层轮换）比，us / 层调用：
+
+| batch | kernel | 单卡 bench | server 内 | 差 |
+|:---|:---|---:|---:|---:|
+| 16384 token | prepare | 188.4 | 267.0 | +42% |
+| | segment（3 次 launch 合计） | 430.9 | 579.5 | +34% |
+| | seg_scan | 29.0 | 37.6 | +30% |
+| | 合计 | 648.3 | 884.1 | +36% |
+| 407 token | prepare | 22.6 | 25.5 | +13% |
+| | segment | 31.7 | 34.2 | +8% |
+
+- **server 里 16384-token 的 batch 上 FlashKDA 每层是 884 us，比单卡 bench 的 648 us 慢
+  36%**；8 个 batch 之间一样。刚启动的 server、跑了 20 多分钟的 server、只录 GPU 事件的
+  profile 三份 trace 是 884 / 879 / 879 us，所以不是预热，也不是 profiler 的开销。小 batch
+  只慢约一成。
+- 对 12-14 调优之前的 trace（同样两个请求）：FlashKDA 的 prepare + segment 在 server 里从
+  571.7 ms 降到 471.4 ms（-17.5%），prefill 的 forward 从 12 个变成 9 个（batch 不再在快照
+  点切开）。
+
+**原因（12-15 追查；完整的测量在附录 A）。** 差距来自平台的功耗管理，和 kernel 的代码无关
+（server 和 bench 跑的是同一份编译产物）：
+
+- **功耗上限下的降频，约 +25%。** MI325X 每卡的功耗上限是 1000 W。只跑 KDA 时 GFX 时钟约
+  1920 MHz，层间插上 GEMM 之后被压到约 1530 MHz，同样的 KDA kernel 从 653.5 us 变成 803 到
+  816 us / 层调用（稳态长跑；8 张卡同时跑结果一样）。
+- **负载轻重交替时时钟的起伏，server 里约 +9%。** server 的一个 KDA 层约 14 ms，其中约 23%
+  的时间是 NCCL 的 kernel 在等对端。固件调时钟的反应在毫秒级、有过冲，重 kernel 落在被压低
+  的那一段：server 里是 885 到 894 us，单机复现是 926 到 950 us。
+- sysfs 上报的 sclk 是时间平均：prefill 时读到 1587 到 1603 MHz（917 到 945 W），按耗时
+  反推，KDA 实际拿到的大约是 1400 MHz；decode 时约 2010 MHz、约 800 W，不受功耗限制。
+- 这个差距不是这一轮改动带来的：12-10 的 trace 里旧的 `chunk_kda` 是 1910 us / 层，单独跑
+  是 1505 us（1.27 倍）。
+- **怎么读 bench 的数。** 本节和 11.6 里 FlashKDA 的绝对值（0.65 ms 左右）是单卡单独跑的
+  数，放到 server 的长 prefill 里要乘约 1.36；相对比较成立（附录 A.7）。端到端的 36 组是在
+  这个功耗上限下测的，12-11 的基线也是。
+
+脚本和输出在 `logs/checks/scripts_20261215/kda_spec_ab/`（trace 的事件在 `trace/`）；诊断用的
+脚本和日志列在附录 A.9。
+
+### 11.5 预热策略
+
+**问题。** Triton 的 kernel 在第一次用到某个变体时现编，一次 0.5 s 到几十秒，这期间整个
+engine 停住。落在计时阶段里就是一次停顿：第一版接入之后第一次从干净环境跑 36 组，
+32K / 512、cache 命中 90% 那一组停了 41 s（TTFT 平均 7.14 s、P90 39.43 s；预编之后重跑是
+1.35 s 和 2.54 s）。热缓存的快测看不到这类问题。
+
+**做法：server 启动时自己编完，用户不用做任何事。** 预编在 `KDAAttnBackend` 的初始化里，
+就绪那一行之前。不需要挑特定长度的 prompt 发给 server；benchmark 脚本自带的预热请求和它
+无关。两版的差别在“编哪些”由谁决定：
+
+| | 第一版，12-11 | 最终，12-14 |
+|:---|:---|:---|
+| 编哪些变体由谁决定 | SGLang 里的一张布局表，16 种布局，按 AITER 当时怎么特化推出来的 | AITER 自己的 `warmup_chunk_kimi_delta_attn`，SGLang 只调这一个函数 |
+| FlashKDA 的变体 | 34 个，27 s | 12 个，10.6 s |
+| `chunk_kda` | 总是预编，65 s，其中 `_recompute_w_u` 的 autotune 35 s | FlashKDA 可用时不编；不可用时才编，36 s |
+| 空缓存下单进程合计 | 103 s | 10.6 s |
+| 8 张卡干净启动：状态池分配完到 decode graph 开始捕获 | 102 s | 10 s |
+| 8 张卡干净启动：启动到就绪 | 20 分 25 秒 | 18 分 13 秒 |
+
+靠下面四处保证不漏：
+
+- **变体数由 AITER 收住。** kernel 不再按张量的大小和对齐特化（11.4 节），变体只跟 batch 的
+  布局类别有关，AITER 的 warmup 把它们都编出来。
+- **AITER 的单元测试守着这一条。** `test_warmup_compiles_the_variants_of_a_serving_step`：
+  warmup 之后跑 8 种 batch、带和不带快照，状态池大于 2 GiB，不允许出现新的编译。
+- **适配层按 warmup 的方式调 kernel**：不带融合的输出 norm，快照偏移是 int32、快照行号是
+  int64，输入对齐到 16 B。和 warmup 不一致的调法会编出另一个变体。
+- **跑完有检查。** server 把就绪之后编了 1 s 以上的 Triton kernel 记成
+  `to compile after serving started`；`run_perf.sh` 在每组计时的前后数这一行，有新增的组
+  列进 `late_compiles.txt` 并在结尾打印（10.7 节）。
+
+**FlashKDA 不可用时。** AITER 没有这两个入口、是没有 Triton 路径快照的旧版本、或者设了
+`AITER_FDA_ENABLE=0`，warmup 会失败：适配层记一条 warning，每个 batch 留在 `chunk_kda`，
+这时才预编 `chunk_kda`。三个长度（10240、4096、1664 个 token，对应它的状态 kernel 按 chunk
+数分的三档），各跑一遍带快照和不带快照的。初始状态用的是真实的状态池，因为状态超过 2 GiB 时
+Triton 编的是另一个变体；输入全零，池里的零状态不变。`_recompute_w_u` 在 gfx942 上改成固定
+配置（10.5 节），省掉 35 个候选的编译，速度不变。
+
+**实测。** 7 次干净环境的启动（10.6 节的 6 次和第二次全开）里，KDA 的 kernel 没有一次在计时
+阶段里编。两次全开从启动到停，`to compile after serving started` 分别是 103 行和 111 行，全是
+DSA 稀疏注意力的 kernel。FlashKDA 的预热在 8 张卡的启动里占 7 s。关掉 FlashKDA 的两次启动是 19 分
+27 秒和 19 分 28 秒，比开着的（18 分 10 秒到 18 分 29 秒）多 1 分钟左右。
+
+**没有覆盖的。** DSA 稀疏注意力的 Triton kernel 仍在第一次用到时编（10.8 节），它不是 KDA 的
+kernel。`chunk_kda` 的 `chunk_gla_fwd_kernel_o` 还带 autotune，只在后备路径上。
+
+### 11.6 对照 GDN 的参考实现
+
+**参考的是什么。** GDN（Gated DeltaNet）是另一类模型的线性注意力层，K3.1 没有。
+apinge/sglang 的 PR 62、111、130 和 131，以及上游 sgl-project/sglang 的 PR 39595 和 44103，
+给 GDN 换了 kernel：
+
+- prefill：5 个 Triton kernel 换成 AITER 的三段，FlyDSL 的 `gdn_prepare_fwd_flydsl`、FlyDSL
+  的状态扫描 `chunk_gated_delta_rule_fwd_h_flydsl_opt`、输出的 `chunk_fwd_o_opt_vk`；
+- decode：一层的 7 个 kernel 融成 2 个；
+- prefill 的前端（拼接、卷积、SiLU、拆 q、k、v、L2 norm）合成一个 kernel，以及门控 RMSNorm
+  的快路径；
+- 上游的 PR 44103 另有一个单 kernel 的 `gdn_fused_prefill`，AITER 里只接 gfx950，这里
+  用不了。
+
+这些 kernel 在 gfx942 上对 GDN 是快的：一张 MI325X 上用 AITER 自己的测试，状态扫描 FlyDSL 是
+Triton 的 1.18 到 3.07 倍，prepare 是 1.6 到 2.9 倍（9.7 节）。PR 里端到端的数字是作者在 GDN
+模型上给的，这里没有 GDN 模型，没有复现。
+
+**能搬给 KDA 的只有状态扫描。** KDA 的门控是每个通道一个值，GDN 是每个 head 一个值。AITER
+里 GDN 的 prepare 和 output 两段用的是标量门，没有 KDA 的版本；只有中间的状态扫描带逐通道
+门控的分支（参数 `gk`）。所以“照 GDN 的 PR 做 KDA prefill”能做到的形态是：SGLang 的
+`chunk_kda`，把它的 Triton 状态扫描换成 FlyDSL 的那个，其余几段不变。PR 的其余部分碰不到
+K3.1：门控 RMSNorm 的快路径改的是 `fla/layernorm_gated.py`，KDA 的输出 norm 走
+`fla/fused_norm_gate.py`；`fused_gdn_gating` K3.1 不调，FlashKDA 把门控放在 kernel 里。
+
+**量的是状态扫描这一段。** 两个 kernel 读同一份中间量（`chunk_kda` 前面几个 kernel 的
+输出），12 个 head，一张 MI325X，每次调用读另一份输入（冷 L2），us。自写的脚本
+`k5_vs_h.py`，不在仓库里，不是官方工具：
+
+| batch | Triton 的状态扫描 | FlyDSL 的状态扫描 | Triton / FlyDSL |
+|:---|---:|---:|---:|
+| 1 x 64 | 24 | 16 | 1.47 |
+| 1 x 1024 | 77 | 42 | 1.83 |
+| 1 x 4096 | 211 | 137 | 1.54 |
+| 1 x 16384 | 930 | 578 | 1.61 |
+| 9170 + 7214 | 535 | 392 | 1.37 |
+| 4 x 4096 | 269 | 266 | 1.01 |
+| 5 x 3277 | 230 | 232 | 0.99 |
+| 8 x 2047 | 270 | 182 | 1.48 |
+
+两者的结果对得上：每个 chunk 的状态 `h` 相对差 4.0e-3 到 4.1e-3（FlyDSL 存 BF16 时是截断，
+Triton 是舍入），`v_new` 1.3e-3，最终状态 0 到 3.8e-4。
+
+**整条的下界。** 这条流水线没有搭出来。用“`chunk_kda` 整条，减去 Triton 的状态扫描，加上
+FlyDSL 的状态扫描”估它的下界，和 FlashKDA 经适配层的时间比（us；`chunk_kda` 和 FlashKDA
+两列出自 10.2 节的表，9170 + 7214 那一行带 2 个快照，状态扫描是不带快照量的）：
+
+| batch | `chunk_kda` 整条 | 换上 FlyDSL 状态扫描之后的下界 | FlashKDA 整条 | 下界 / FlashKDA |
+|:---|---:|---:|---:|---:|
+| 1 x 16384 | 1511 | 1159 | 633 | 1.83 |
+| 9170 + 7214 | 1088 | 945 | 639 | 1.48 |
+| 4 x 4096 | 814 | 811 | 519 | 1.56 |
+| 5 x 3277 | 780 | 782 | 469 | 1.67 |
+| 8 x 2047 | 813 | 725 | 467 | 1.55 |
+
+**为什么比不过。**
+
+- 换掉的只是一段。`chunk_kda` 其余几段合计 543 到 581 us，本身就和 FlashKDA 整条（467 到
+  639 us）差不多。
+- 单条长序列上，状态扫描自己就是瓶颈。1 x 16384 时 FlyDSL 的状态扫描是 578 us，FlashKDA
+  整条是 633 us；其余几段就算不花时间，也只快 9%。它的时间随序列长度线性增长（1 x 16384 是
+  1 x 4096 的 4.2 倍），因为沿 chunk 是串行的：FlyDSL 把每一步做快了 1.6 倍，步数没有变。
+  FlashKDA 把长序列切成段并发算（11.3 节），目标 benchmark 里占大头的正是一个请求的
+  16384 个 token 的 batch。
+- 多条序列的 batch 上这条路没有收益。4 x 4096 和 5 x 3277 本来就能占满 GPU，两种状态扫描
+  一样快。
+- `chunk_kda` 这类流水线在 kernel 之间把每个 chunk 的状态写进显存再读回来；FlashKDA 的状态
+  留在寄存器里，输出投影在同一个 kernel 里做。
+
+**这个结论的边界。**
+
+- 它是估出来的下界，不是实测的整条流水线。下界没有算 FlyDSL 的状态扫描要求的内存布局带来的
+  三次转置（`w`、`u` 和输出的 `v_new`，每次约 50 MB）。
+- 没有试给 KDA 新写 FlyDSL 的 prepare 和 output 两段。要在 1 x 16384 上追平 FlashKDA，这两段
+  合计得压到 55 us 以内，现在的 Triton 版是 581 us。GDN 那边优化后的这两段是 342 us，是 PR
+  作者在 GDN 模型、TP2、12000 个 token 上给的数，只能当量级参考。
+- FlyDSL 的状态扫描用的是 AITER 现有的配置，没有针对这个形状调过；FlashKDA 是调过的，调之前
+  是 773 us，也低于下界。
+
+### 11.7 Decode 这一侧
+
+- **起点。** 一层 6 次 launch：宽的输入投影 GEMM、`f_a` 和 `b` 的小 GEMM、`f_b` 的小 GEMM、
+  短卷积、delta rule 的状态更新、门控 norm。后四个合计 21.7 us 一层，占 decode kernel 时间的
+  8.0%（10.3 节）。
+- **GDN 的 PR 的做法是把这几个 kernel 融成一次 launch。先查了现成的**：上游已经有两个融合的
+  KDA decode kernel，都只给 gfx950 放行，一个是 SGLang 仓库里的 HIP C++
+  （`kda_decode_gfx950.cu`），一个是仓库里 vendored 的 FlyDSL kernel。两个在 gfx942 上都能
+  编、能跑。单卡、冷 L2、每层的时间（自写的脚本，不在仓库里）：batch 1 是没融合的 13.0 us、
+  HIP C++ 7.1 us、FlyDSL 9.2 us；batch 8 是 21.9、12.1、15.5 us。HIP C++ 在 8 个 batch 大小
+  上都最快，和 gfx950 的默认一致，所以给 gfx942 放行的是它（10.3 节）。
+- **没有另写一个 decode kernel。** HIP C++ 已经是每层 7 到 12 us，一次 launch 本身约 4 us
+  （估的），余量很小。FlyDSL kernel 只测了默认选项。
+- **AITER 的 Triton `fused_kda_decode`** 在 gfx942 上比它自己分开的三个 kernel 慢 4% 到 24%
+  （AITER 自己的 benchmark，9.7 节），没有用。
+- **合并的输入投影**（10.4 节）：256 个 token 以内的调用把 `[q, k, v, g]`、`f_a`、`b` 三组
+  投影合成一个 GEMM，decode 每层少一次小 GEMM 的 launch，和 gfx950 的默认一致。代价是每张卡
+  的权重多占 0.10 GB，KV cache 少 6400 个 token（0.52%）。
+- **名字。** 融合 kernel 的文件、kernel、op 和 env 的取值都还带 `gfx950`，暂时照上游的做法不
+  改名；gfx942 的 trace 里它叫 `kda_decode_gfx950_kernel`（10.3 节）。
+
+### 11.8 端到端的收益和检查
+
+**收益**（10.6 节）。8 张卡，干净环境，官方的 `run_perf.sh`，全开相对于只关这一项；总吞吐
+扣掉了 DSA kernel 现编造成的停顿：
+
+| KDA 的优化 | 总吞吐，0% 缓存的 32K、128K | 总吞吐，90% 缓存的 32K、128K | TTFT 中位，32K / 0%、128K / 0%、128K / 90% | decode 的一步 |
+|:---|:---|:---|:---|:---|
+| FlashKDA | +4.0%、+4.2% | 0.0%、+1.6% | -4.6%、-4.5%、-5.2% | 不变 |
+| 融合的 decode | +1.6%、+0.5% | +2.9%、+2.3% | -0.6%、-0.8%、-0.3% | -3.0% 到 -3.2% |
+| 合并的输入投影 | +0.6%、+0.1% | +1.1%、+0.9% | 在两次启动的浮动内 | -1.1% 到 -1.2% |
+
+- 一个请求的 16384 个 token 的 prefill batch，关掉 FlashKDA 是 2033 和 2078 ms，开着是 1945
+  和 1985 ms，少 88 和 93 ms。kernel 级算出来是 61 ms，差的 30 ms 左右没有拆。
+- 融合的 decode 让 decode 的一步少 0.8 ms，和单卡上 batch 8 算出来的 0.68 ms 相符。
+- **全量 36 组**（12-15，三次干净启动拼成，10.9 节）相对 12-11 的表：两次都没有现编停顿的
+  29 组，总吞吐多 1.9% 到 4.3%（平均 3.3%），TPOT 平均低 3.2%，TTFT 平均低 2.3%；ITL 的中位数
+  从 26.8 到 28.0 ms 降到 25.6 到 26.8 ms。12-11 的表已经带着第一版 FlashKDA，所以这是这一轮
+  （调优和快照、融合的 decode、合并的输入投影）在它之上的增量。
+- **KDA 还剩多少。** 12-14 调 FlashKDA 之前录的一份 trace（rank 0，32K 的输入；官方的
+  `analyze_llm_torch_profile.py` 的分诊，别的小节没有）里，FlashKDA 的两个 kernel 占 prefill
+  kernel 时间的 4.4%，融合的 decode 占 decode kernel 时间的 2.6%；调完之后没有再录。prefill
+  里最大的三块是 RCCL 的 collective（23%）、BF16 GEMM（最大的一个变体 22%）和 W4A8 专家
+  （20%）。所以 KDA 的 kernel 再换，端到端能动的也就一两个百分点。
+
+**检查。**
+
+- kernel 级，prefill：FlashKDA 对 `chunk_kda`，22 种 batch 上输出的 1 - 余弦都是 1.2e-5，
+  留下的状态（最终状态和快照）相对差 2.5e-3 到 2.9e-3，带不带快照都一样（10.2 节）。两者的
+  chunk 大小不同、求和顺序不同，不会逐位相同；谁更接近精确值没有量。
+- kernel 级，decode：融合的 kernel 对没融合的四个，输出的相对差不超过 1.8e-4，BF16 逐位相同
+  的占 99.93% 到 100%；卷积状态和 fp64 的参考实现逐位相同（10.3 节）。
+- 8 张卡，全开的干净启动（10.7 节）：冒烟 4 项都过；40K token 的 prompt 的首 token logprob，
+  和关掉 FlashKDA 的那次启动比，`|dlogprob|` 平均 0.196，过（线是 0.25）；GPQA-Diamond
+  188 / 198。
+- prefill 和 decode 的一致性（`check_prefill_decode.py`，10.7 节）：三种模式的平均 KL 是
+  1.5e-3、1.5e-3、3.6e-3，在评测指南给的 1e-3 到 4e-3 之内。**有一个 token 的差异没有
+  查清**，它所在的模式正是从 KDA 的状态快照接着算的那一个。
+
+### 11.9 没做的和限制
+
+- AITER 的改动没有在 gfx950 上验证；1 x 12288 上分段的自动选择比钉死的最优慢 8%。
+- 只在 MI325X（gfx942，304 CU）上测过、调过。gfx942 里 CU 数不同的设备（MI308X 是 80 CU）读
+  同一份 `configs/gfx942/` 的配置：门限是按每个 CU 的 block 数写的，会跟着缩放，但没有在那些
+  设备上量过；12 个 head 时 MI308X 上单条长序列会从分 16 段变成不分段。
+- server 里 16384-token 的 batch 上 FlashKDA 每层是 885 到 894 us，单卡单独跑是 653.5 us，
+  差 36%：约 25% 是功耗上限（每卡 1000 W）下的降频，约 9% 是负载轻重交替时固件的时钟调节
+  跟不上（附录 A）。两部分在 bench 里都能复现，和 kernel 的代码无关；固件内部的机制看
+  不到。单独跑 kernel 得到的绝对值都要带着这个前提看，sysfs 上报的 sclk 也只是时间平均。
+- MI300X / MI308X 上的验证和配置现在不做；如果以后把 Triton 的 prefill KDA 改动 upstream，
+  再处理（用户 12-15 的决定）。
+- 适配层没有 SGLang 的单元测试，靠 `bench_kda_prefill.py` 的数值对照、AITER 的单元测试和
+  端到端的检查。
+- 对照 GDN 的做法是下界的估算，没有搭出整条流水线；给 KDA 新写 FlyDSL 的 prepare 和 output
+  没有试（11.6 节）。
+- FlyDSL 的融合 decode 只测了默认选项。
+- FlashKDA 生效时日志里有 `KDA prefill runs AITER's FlashKDA (gfx942).`；融合的 decode 生效时
+  没有正面的一行，要看 trace 里的 kernel 名。
+- `decode_cache_hit` 模式里那个 token 的差异没有查清（10.7 节）。
+- FlashKDA 端到端一个 batch 省的 88 到 93 ms 比 kernel 级的 61 ms 多，多出来的没有拆。
+- KDA 之外，DSA 稀疏注意力的 kernel 还会在计时阶段里现编（10.8 节）。
+
+## 附录 A：server 里的 kernel 比单独跑慢的原因：功耗上限下的降频和负载的轻重交替（2026-12-15 的诊断）
+
+11.4 节拿 server 的 trace 核对 FlashKDA 的 bench 时发现：16384-token 的 batch 上，server 里
+每层比单卡单独跑慢 36%。本附录是追查的做法和结果。它讲的是平台的行为，这台机器上所有“单独跑
+一个 kernel”得到的数字都要带着它读，不只是 KDA。
+
+怎么测的：
+
+- server 上的负载用评测指南的官方脚本（`run_perf.sh`、`run_profile.sh`）发。诊断用的 server 是
+  暖缓存启动的（kernel 缓存是之前的运行留下的），它的数字不进 36 组的正式数据。
+- 单卡的 bench、时钟采样、trace 的拆分和对齐都是自写脚本（A.9），不是官方工具。
+- 全程只读 GPU 的时钟和功耗（hwmon 和 `amd-smi metric`），没有改任何功耗设置。
+- `numa_balancing` 是 0；单卡的 bench 都跑在没有 server 的时候。
+
+### A.1 结论
+
+- **36% = 约 25% + 约 9%，都来自平台的功耗管理，和 kernel 的代码无关。** server 和 bench 跑的
+  是同一份编译产物；同一份二进制，只换层间的负载，FlashKDA 每层就在 650 到 950 us 之间变。
+- **第一部分：功耗上限下的降频（约 +25%）。** MI325X 每卡的功耗上限是 1000 W，已经是能设的
+  最大值。负载一重，固件就把 GFX 时钟从 2100 MHz 往下压，压到多少取决于跑的是什么 kernel：
+  只跑 KDA 时约 1920 MHz，层间插上 GEMM 之后约 1530 MHz。同样的 KDA kernel 从 653.5 us 变成
+  803 到 816 us / 层调用。
+- **第二部分：负载轻重交替时时钟的起伏（server 里约 +9%）。** server 的一个 KDA 层约 14 ms，
+  其中约 23% 的时间是 NCCL 的 kernel 在等对端，这段时间大部分 CU 闲着。固件调时钟的反应在
+  毫秒级、有过冲：轻的那一段时钟升上去，重负载回来时被压到稳态以下，重 kernel 总落在低的那
+  一段。
+- **sysfs 上报的 sclk 是时间平均。** prefill 时读到 1587 到 1603 MHz，按耗时反推，KDA 实际
+  拿到的大约是 1400 MHz。
+- **GEMM 同样受影响**（单机复现里平均慢 10% 到 16%），这不是 KDA 特有的问题。端到端的数
+  （TTFT、TPOT、吞吐）本来就是在这个条件下测的，不受这个结论影响；受影响的是单独跑 kernel
+  得到的绝对值怎么读（A.7）。
+- 固件内部怎么调（按什么窗口、什么阈值）看不到，以上是从外部量到的行为。
+
+### A.2 现象
+
+用最终代码起 server，官方 `run_profile.sh` 录两个 32K 请求。rank 0 的 trace 里 FlashKDA 的
+kernel 是 `_flash_kda_prepare_kernel`、`_flash_kda_segment_kernel`（每层 3 次 launch）和
+`_flash_kda_seg_scan_kernel`。取 prepare 的 grid 是 `[512,12]` 的 345 次层调用（16384 token
+左右的 batch），按层求和：
+
+| 来源 | FlashKDA，us / 层调用 |
+|:---|---:|
+| 单卡单独跑（稳态，A.3） | 653.5 |
+| server，四份 trace（刚启动的、跑了 20 多分钟的、只录 GPU 事件的、带 3 ms 时钟采样的） | 885 到 894 |
+
+- 四份 trace 一样，所以不是预热，不是 profiler 的开销，也不是采样的影响。
+- 不是整体平移（前三份 trace）：每次层调用的合计，最快的是 814 到 820 us，和带负载的 bench
+  一样；中位 877 到 880，p90 908 到 991，最大 1148 到 1170。一个 forward 的第一层最慢（平均
+  1059 us）。
+- 小 batch（407 token）只慢约一成。
+- 12-10 的 trace 里旧的 `chunk_kda` 也是这样：server 里 1910 us / 层，单独跑 1505 us
+  （1.27 倍）。
+
+### A.3 稳态的单卡 bench：时钟落在哪里取决于跑的是什么
+
+自写脚本 `bench_steady.py`：同一个 case（1 条 16384 token，4 套输入轮换，69 层的状态池逐层
+轮换）在一次运行里不间断地跑，一个只录 GPU 事件的 profiler 会话覆盖全程；kernel 的设备时间按
+开跑后的时间分桶，和同一时间段的时钟、功耗、结温对在一起，取时钟稳定之后的后半段。kernel
+一个接一个（GPU 占用率 1.000）。us / 层调用：
+
+| 条件 | 时长 | 上报的 sclk | 每卡功耗 | 结温 | FlashKDA | 对单独跑 |
+|:---|---:|---:|---:|---:|---:|---:|
+| 单卡，只跑 KDA | 31 s | 1920 MHz | 1000 W | 65 °C | 653.5 | — |
+| 8 张卡同时，只跑 KDA | 31 s | 约 1900 MHz | 1000 W | 80 °C | 652 到 669（平均 659） | +0.8% |
+| 单卡，层间插 8 个 GEMM（约 16 ms） | 169 s | 1531 到 1543 MHz | 1000 W | 70 °C | 803 到 808 | +23% 到 +24% |
+| 8 张卡同时，层间插 8 个 GEMM | 169 s | 约 1520 MHz | 约 1000 W | 85 °C | 809 到 825（平均 816） | +24.8% |
+
+- 时钟在 0.75 秒内落到位，之后只随升温缓慢下降（单卡只跑 KDA 30 秒内 +0.8%，8 卡带负载
+  160 秒内 +2.7%）。“bench 时间太短、频率没稳就记了数”不是原因：之前短窗口的数和稳态差不到
+  1%。
+- 只跑 KDA、GPU 占满时它自己就顶到 1000 W，时钟约 1920 MHz；把时钟压到约 1530 MHz 的是 GEMM
+  这类更耗电的 kernel。**同在 1000 W 的上限下，时钟落在哪里取决于跑的是什么。**
+- 稳态满载时 FlashKDA 的 5 次 launch 随时钟的变化接近一致（1.22 到 1.27 倍）。
+- 8 张卡同时跑和单卡一样（各卡的均值相差 2.5% 以内）。
+
+### A.4 server 里各阶段的频率
+
+诊断启动（暖缓存）。官方 `run_perf.sh` 跑 32K/512 的 0% 和 90% cache（各 64 个请求、并发 8）
+和 64K/512 的 0% cache（只发 16 个请求），再用 `run_profile.sh --profile-activities GPU` 录
+一份 trace。自写的 `clock_sampler.py` 每 20 ms 读一遍 8 张卡的 hwmon（profile 期间每 3 ms），
+每个阶段的边界存一份 `amd-smi metric -g 0 -v`。带着采样跑的两组 32K 和干净环境的正式数据
+一样（0% cache：TTFT 6.94 对 6.95 s，TPOT 62.8 对 62.8 ms；90% cache：TTFT 1.38 对 1.34 s，
+TPOT 29.3 对 29.3 ms），采样没有改变结果。
+
+8 张卡一致（各卡的平均 sclk 相差 1.2% 以内）：
+
+| 阶段 | sclk | mclk 读数 | 每卡功耗 |
+|:---|---:|---:|---:|
+| 空载 | 2104 MHz，或约 132 MHz 的睡眠档 | 900 MHz | 135 到 167 W |
+| 只有 prefill 的秒 | 1587 到 1603 MHz | 1359 到 1383 MHz | 917 到 945 W |
+| 只有 decode 的秒（并发 8） | 2010 到 2017 MHz | 1500 MHz | 799 到 806 W |
+| prefill 和 decode 交替的秒 | 1630 到 1775 MHz（两个台阶的时间平均） | 1375 到 1437 MHz | 836 到 930 W |
+
+各 case 的采样落在哪个台阶：
+
+| case | prefill 台阶（1500 到 1700 MHz） | decode 台阶（1900 到 2100 MHz） | 全程平均 sclk / 功耗 | 结温最高 |
+|:---|:---|:---|---:|---:|
+| 32K/512，0% cache | 56.1% 的采样（平均 1596 MHz，944 W） | 33.1%（1989 MHz，802 W） | 1716 MHz / 872 W | 76 °C |
+| 32K/512，90% cache | 7.9%（1615 MHz，943 W） | 70.0%（2002 MHz，800 W） | 1786 MHz / 768 W | 73 °C |
+| 64K/512，0% cache（16 个请求） | 62.6%（1593 MHz，945 W） | 23.3%（1998 MHz，770 W） | 1652 MHz / 855 W | 76 °C |
+
+- prefill 时是 1587 到 1603 MHz，32K 和 64K 一样。90% cache 那组 prefill 的 batch 小（每条约
+  3.3K token），另有 8.3% 的采样在 1752 MHz、962 W。decode 时约 2010 MHz、约 800 W，不受功耗
+  限制。
+- `amd-smi` 的计数（GPU 0，1 ms 一格）：空载 20 秒里处在功耗限制（PPT）状态的时间是 0；两组
+  32K 的 507 秒里是 203 秒（40.0%）；64K 的 185 秒里是 105 秒（56.9%），和落在 prefill 台阶上
+  的时间大致对得上。也就是 **prefill 基本全程处在功耗限制状态，尽管读到的平均功耗只有 917 到
+  945 W**。温度类的计数（PROCHOT、socket、VR、HBM）在这几段里全是 0（GPU 0 的快照）；8 张卡
+  自驱动加载以来 PPT 累计 13.5 到 26 小时。8 张卡的温度类累计值在 12:37 的快照里除了
+  GPU 1 的 socket 一项是 1（1 ms 一格，也就是累计 1 ms）之外都是 0，之后 4 小时的全量运行
+  里都没有再动（A.10）。
+- 把 3 ms 的采样和 trace 里的 kernel 对齐（自写 `align.py`；trace 的墙上时间是
+  `baseTimeNanoseconds` 加 `ts`）：采样那一刻 rank 0 在跑 GEMM、NCCL、MoE、KDA 时，sclk 的平均
+  都在 1605 到 1617 MHz，功耗 911 到 921 W；按“距上一次 prepare 多少毫秒”分档也一样。
+  **上报的读数在一层 14 ms 的周期里看不出起伏**，它是固件平滑过的值。
+- 按上报的频率算，server 里的 KDA 应该是 653.5 x 1920 / 1596 ≈ 786 us，实际是 890 us；带负载
+  的稳态 bench 上报的频率更低（1520 到 1545 MHz），却只要 804 到 816 us。上报的频率解释不了
+  多出来的那一部分。
+
+### A.5 轻重交替：复现，和用探针量周期内的时钟
+
+server 里一个 KDA 层（取其中一次）是 14.05 ms、41 个 kernel：KDA 0.87 ms，GEMM 7 次共约
+5.4 ms，MoE 3.6 ms，`ncclDevKernel_Generic_2` 5 次共约 3.25 ms（23%），其余是小 kernel。NCCL
+的 kernel 只有 112 个 block，在等对端的时候大部分 CU 是闲的。
+
+给 `bench_steady.py` 的层间负载加两种小 kernel。`L`：112 个 program、只做空转，学 NCCL 等对端
+时的样子。`p`：同一个空转循环，约 0.1 ms，不读内存，耗时只取决于时钟，当探针用。`G` 是一个约
+2 ms 的 GEMM。单卡，每组主循环 40 秒，取后半段：
+
+| 层调用之后的序列 | 轻负载占比 | FlashKDA us / 层 | GEMM us | 上报的 sclk | 平均功耗 |
+|:---|---:|---:|---:|---:|---:|
+| `GGGGG` | 0 | 799.9 | 2045 | 1549 MHz | 1000 W |
+| `GLLGGGLLLG`，L 0.81 ms | 24% | 950.1（+18.8%） | 2318（+13.3%） | 1465 MHz（-5.4%） | 858 W |
+| `GLLGGGLLLG`，L 1.48 ms | 37% | 940.9（+17.6%） | 2366（+15.7%） | 1526 MHz（-1.5%） | 735 W |
+
+夹入轻负载之后，KDA 和 GEMM 都慢了一成多，而上报的 sclk 只低几个百分点，平均功耗反而掉到
+1000 W 以下。这和 server 里的特征一样：上报的 sclk 不低、平均功耗不到上限，CU 占满的 kernel
+额外慢。量级上 bench 比 server 大，L 的长度没有调到和 server 对上。
+
+探针的标定：稳态满载（`GGGGGGGGp`，上报 1531 MHz）探针 112.6 us；只有 KDA 和探针（上报
+2002 MHz）88.2 us。“探针耗时 x 上报的时钟”两边相差 2.4%，探针确实跟着时钟走。把探针放进轻重
+交替的周期（`pGpLLGpGpGpLLLGp`；上报 1491 MHz，854 W；FlashKDA 925.8 us / 层，对稳态满载
++14.6%），按周期里的顺序：
+
+| 位置 | kernel | 耗时 us | 对稳态满载 | 换算的时钟 |
+|:---|:---|---:|---:|---:|
+| KDA 之后 | 探针 | 136.5 | +21.2% | 约 1260 MHz |
+| | GEMM | 2080.0 | +0.1% | |
+| | 探针 | 122.4 | +8.7% | 约 1410 MHz |
+| 轻负载 | L，L | 905.7，771.6 | | |
+| 轻负载之后 | GEMM | 2300.3 | +10.7% | |
+| | 探针 | 中位 123.3，p90 206.7 | 中位 +9.5% | 中位约 1400 MHz |
+| | GEMM | 2347.4 | +13.0% | |
+| | 探针 | 125.3 | +11.3% | 约 1375 MHz |
+| | GEMM | 2210.5 | +6.4% | |
+| | 探针 | 118.2 | +5.0% | 约 1460 MHz |
+| 轻负载 | L，L，L | 885.1，739.2，687.9 | | |
+| 轻负载之后 | GEMM | 2411.4 | +16.0% | |
+| | 探针 | 117.4 | +4.3% | 约 1470 MHz |
+
+- 轻负载的那一段时钟在升：连续的 L 一个比一个快，2.3 ms 里快了约 22%，对应时钟升约 29%。
+- 重负载回来之后时钟被压到稳态以下：探针比稳态慢 4% 到 21%，紧跟在轻负载之后的 GEMM 最慢
+  （+11% 和 +16%），之后逐个恢复。
+- 有约 0.1 ms 的偶发停顿（上表 p90 那一格）。server 的 trace 里也有：1725 次 KDA launch 里
+  33 次多出 68 到 129 us。
+- 稳态满载那一组里也看得到过冲：KDA 比 GEMM 省电，紧跟在它后面的第 1 个 GEMM 比后面的快
+  9.7%，第 2 个慢 5.1%。
+- 探针换算出的绝对值只当量级看：KDA 之后的探针最慢，而它后面的 GEMM 是周期里最快的，这一处
+  说不通（探针的 112 个 program 落在哪些 CU 上不知道）。结论靠的是方向，和 GEMM、KDA 自己的
+  耗时。
+
+### A.6 量过、不是原因的
+
+- cache 命中：每层读同一份输入只快 1.2%，每层之后清掉 cache 只慢 1.3%。一套输入 201 MB，
+  4 套轮换共 805 MB，超过 4 MB 的 L2（每个 XCD）和 256 MB 的 L3。
+- GPU 上别的 stream 并行：2,898 次 launch 里只有 26 次和小事件重叠。
+- 分配器在 forward 中途向驱动申请显存：整个 profile 只有头 1.6 秒的 26 次 `hipMalloc`，
+  没有 `hipFree`。
+- 显存快满：先占掉 240 GiB 再跑，804.7 us，和基线一样。
+- 输入的内存布局：q / k / v 按 server 的列切片给，800.2 us。
+- 层间的权重各不相同：GEMM 轮换 128 份权重，801.9 us。
+- 8 张卡同时满载，bench 时间太短（A.3）；预热，profiler 的开销，时钟采样（A.2、A.4）。
+- 编译产物不同：server 和 bench 的 Triton 缓存里 FlashKDA 的 12 个变体，84 个文件逐字节
+  相同。
+
+### A.7 怎么读单独跑 kernel 得到的数
+
+- 绝对值：单卡单独跑 KDA 的数（第 11 节里 0.65 ms 左右的那些）放到 server 的长 prefill 里要
+  乘约 1.36。别的 kernel 单独跑时时钟落在哪里各不相同，没有通用的系数；第 3 到 8 节的 kernel
+  数字都是单独跑的，没有在带负载的条件下重测。
+- 相对比较：同一个 kernel 的两个版本在相同条件下比，结论成立。已核对的：FlashKDA 分段长度的
+  排序在带负载的条件下不变（短窗口的数：自动 794、16 个 chunk 794、64 个 chunk 1071、不分段
+  1638 us；单独跑时是 649 / 656 / 822 / 1258）；“特化对不特化”两个 arm 条件相同。gfx942 配置
+  改动前后的 -11.4% 没有在带负载的条件下重测，server 里的证据是 prepare + segment 的 -17.5%
+  （11.4 节）。
+- 采样：判断时钟要看一段时间的分布，单个采样会落在任何一个台阶上；上报的 sclk 回答不了“重
+  kernel 实际拿到多少时钟”，要用 kernel 自己的耗时或探针。
+- 端到端的 36 组是在这个功耗上限下测的，12-11 的基线也是，它们就是系统的真实表现。
+
+### A.8 平台上能调的，和软件上能做的（都没有动）
+
+- `amd-smi set` 在这台机器上列出的相关开关（只看了 `--help`）：`--perf-determinism SCLKMAX`
+  （给 GFX 时钟设一个软上限）、`--perf-level`、`--clk-limit`、`--power-cap`（最大 1000 W，
+  现在已经是）。都要 root，是整机的设置，会同时影响 decode（decode 现在跑在约 2010 MHz）。
+  要不要试由用户定。
+- 软件这一侧：每层 5 次 NCCL kernel 共约 3.25 ms，占 rank 0 整个 profile 设备时间的 21.6%
+  （FlashKDA 是 3.6%）。减少或合并它们除了省掉自身的时间，还会减轻轻重交替。
+- 顺带看到的一处开销：KDA 的适配层每层把 q / k / v 现拷成连续的（它们是 conv 输出的列
+  切片），约 86 us / 层，可以省。
+
+### A.9 脚本和日志
+
+都在本目录下，自写脚本，不是官方工具：
+
+| 位置 | 内容 |
+|:---|:---|
+| `logs/checks/scripts_20261215/kda_clock_gap/scripts/` | `bench_steady.py`（稳态长跑，层间负载的 G / L / p 序列）、`clock_sampler.py`、`clock_report.py`、`align.py`、`diag_clock_run.sh`，以及拆 trace 和几组排除用的脚本 |
+| `logs/checks/scripts_20261215/kda_clock_gap/logs/` | 各组的输出：`steady/`、`mix/`、`probe/`、`fill/`、`views/`、`tlb/` |
+| `logs/checks/scripts_20261215/kda_spec_ab/trace/` | 从 trace 里取出的 FlashKDA 事件 |
+| `logs/perf/diag_clock_20261215_1121/` | server 上的时钟采样（`clock.log`、`clock_profile.log`）、`amd-smi` 的计数（`smi_*.txt`）、三组的 `summary.csv` |
+| `logs/profile/diag_clock_20261215_1121/` | 带 3 ms 采样的那份 trace（只录 GPU 事件） |
+
+### A.10 全量运行的 4 小时里的频率和温度（12-15 的第 3 段）
+
+36 组的第 3 段（23 组，64K 和 128K，10.9 节）全程开着只读的采样：`clock_sampler.py` 每
+0.1 s 读一遍 8 张卡的 hwmon（12:37:13 到 16:44:22 UTC，148186 次；第一组的头 2 分钟没有采
+到），开头和结尾各存一份 `amd-smi metric -v`。采样和 `amd-smi` 都不写 GPU；A.4 里对照过，
+带着采样跑的组和不带的结果一样。按 `run_perf.sh` 在 `console.log` 里打的时间戳分组，报告
+是自写的 `clock_groups.py` 和 `smi_diff.py`，不是官方工具。
+
+**结论：4 小时里两个台阶都没有漂移，温度离限值很远，限制时钟的只有功耗上限。**
+
+| 输入 / cache | prefill 台阶（1500 到 1700 MHz）占比 | 其上的 sclk / 功耗 | decode 台阶（1900 到 2100 MHz）占比 | 其上的 sclk / 功耗 | 结温 平均 / 最高 | 显存温度 平均 / 最高 |
+|:---|:---|:---|:---|:---|:---|:---|
+| 64K，cache 0%（2 组） | 42% 到 56% | 1592 MHz / 948 W | 33% 到 50% | 1989 到 1991 MHz / 804 到 813 W | 68.8 到 70.2 / 77 °C | 63.5 到 64.0 / 74 °C |
+| 64K，cache 30/60%（6 组） | 25% 到 63% | 1600 到 1603 MHz / 952 到 957 W | 27% 到 68% | 1983 到 1996 MHz / 811 到 819 W | 66.6 到 71.2 / 77 °C | 62.7 到 64.1 / 74 °C |
+| 64K，cache 90%（3 组） | 5% 到 15% | 1610 到 1613 MHz / 945 到 949 W | 59% 到 85% | 1998 到 2000 MHz / 808 到 814 W | 64.9 到 65.6 / 75 °C | 62.4 到 64.3 / 72 °C |
+| 128K，cache 0%（3 组） | 58% 到 73% | 1590 到 1591 MHz / 946 到 949 W | 17% 到 33% | 1975 到 2011 MHz / 771 到 821 W | 71.1 到 72.6 / 77 °C | 63.1 到 64.3 / 75 °C |
+| 128K，cache 30/60%（6 组） | 39% 到 72% | 1589 到 1592 MHz / 949 到 954 W | 16% 到 52% | 1973 到 1993 MHz / 816 到 827 W | 68.9 到 72.2 / 78 °C | 63.4 到 64.5 / 75 °C |
+| 128K，cache 90%（3 组） | 17% 到 41% | 1620 到 1621 MHz / 960 W | 45% 到 77% | 1998 到 1999 MHz / 816 到 821 W | 66.1 到 68.1 / 78 °C | 62.9 到 64.5 / 73 °C |
+
+- **频率。** prefill 台阶在 23 组里是 1589 到 1621 MHz、945 到 960 W，decode 台阶是 1973
+  到 2011 MHz、771 到 827 W，和 A.4 在诊断启动上读到的一样（1587 到 1603 MHz、约 2010 MHz）。
+  cache 90% 的组 prefill 的 batch 小，prefill 台阶高 20 到 30 MHz。按 20 分钟一档看，prefill
+  台阶在 1590 到 1602 MHz 之间，decode 台阶在 1977 到 2000 MHz 之间，从头到尾没有趋势。
+- **各卡。** 8 张卡的 prefill 台阶是 1585 到 1605 MHz（相差 1.3%），decode 台阶是 1982 到
+  2002 MHz（相差 1.0%）。
+- **温度。** 结温平均 65 到 73 °C，最高 78 °C（GPU 7；各卡的最高值是 70 到 78 °C），随
+  prefill 的占比升降，不随时间升；显存温度平均 62 到 65 °C，最高 75 °C（GPU 4；各卡 63 到
+  75 °C），4 小时里平均值升了 1.5 °C（62.9 到 64.4 °C）。驱动给的限值是结温 100 °C
+  （critical）/ 110 °C（emergency），显存 110 / 120 °C：最高读数离 critical 还有 22 °C 和
+  35 °C。
+- **`amd-smi` 的计数**（两份快照之间 14787 s）：8 张卡处在功耗限制（PPT）状态的时间是
+  6620 到 7103 s，占 44.8% 到 48.0%，和各卡落在 prefill 台阶上的采样占比（48.1% 到 49.3%）
+  对得上。PROCHOT、socket、VR、HBM 四个温度类的计数在 8 张卡上都没有动。
+- 功耗上限是每卡 1000 W（`power1_cap`，等于 `power1_cap_max` 和默认值），没有改过。
+
+脚本在 `logs/checks/scripts_20261215/perf36_clock/scripts/`，逐组的表、每卡的表和 20 分钟
+一档的表在同一目录的 `logs/` 下（`clock_groups_start3.txt`、带直方图的
+`clock_groups_start3_detail.txt`、`smi_diff_start3.txt`）；采样的原始数据在
+`logs/perf/tp8_20261215_0628/`（`clock_start3.log`、`smi_start3_begin.txt`、
+`smi_start3_end.txt`）。第 1、2 段没有采样。
