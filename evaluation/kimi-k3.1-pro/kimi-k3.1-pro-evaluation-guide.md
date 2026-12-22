@@ -113,6 +113,28 @@ python3 -m pip install flydsl==0.5.5
 AITER `v0.1.31.post1` requires this version, so its install has already put it
 in place.
 
+### Install MORI (optional)
+
+Only for `SGLANG_ENABLE_ROCM_K3_MORI_SDMA=1` (section 3), which runs two
+collectives of the prefill on the SDMA engines. Skip it otherwise.
+
+```bash
+python3 -m pip uninstall -y amd_mori
+cd /workspace
+git clone --recursive -b v1.2.5 https://github.com/ROCm/mori.git
+cd mori
+SYSDEPS="${ROCM_HOME}/lib/rocm_sysdeps"
+CMAKE_PREFIX_PATH="${SYSDEPS}" CPATH="${SYSDEPS}/include:${CPATH}" LIBRARY_PATH="${SYSDEPS}/lib:${LIBRARY_PATH}" pip install .
+python tools/verify_install.py
+```
+
+The image ships MORI v1.2.4; the SDMA path was tested with v1.2.5. MORI has no
+wheel for ROCm 10, so it is built from source with the commands of its
+[README](https://github.com/ROCm/mori/blob/v1.2.5/README.md#from-source). The
+three variables in front of `pip install .` are the search paths that
+`docker/rocm.Dockerfile` sets for the same build. The recursive clone takes
+about ten minutes, and the last command ends with `verify_install: OK`.
+
 ### Install EvalScope
 
 Install it for the accuracy tests.
@@ -144,7 +166,8 @@ Expected, at the branch heads of 2026-12-11: sglang
 `0.1.1.dev4824+g3e84e1616`, flydsl 0.5.5 and pyhip `1.0.1.dev449+g308233811`.
 The development versions end in the commit they were built from. The second
 command prints the sglang and FlyDSL versions, and fails if the pyhip package
-that AITER's backend imports is missing.
+that AITER's backend imports is missing. With MORI installed,
+`python3 -c "import mori; print(mori.__version__)"` prints 1.2.5.
 
 ## 3. Serve the full model on 8 GPUs
 
@@ -187,6 +210,8 @@ settings are environment variables:
 | `SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_ROUTED_FRONT` | `1` | MoE in prefill calls of 4096 or more tokens: `1` runs the router and the experts' input projection on each rank's 1/8 of the rows, `0` on all of them |
 | `SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_STREAM` | `1` | the same calls: `1` leaves the MoE output on each rank's rows until the next layer has read it, `0` gathers it in every layer |
 | `SGLANG_USE_AITER_FLYDSL_SPARSE_MLA_PREFILL` | `1` | which kernel runs the DSA sparse attention in prefill: `1` AITER's FlyDSL kernel, `0` SGLang's Triton kernels |
+| `SGLANG_ENABLE_ROCM_K3_MORI_SDMA` | `0` | two collectives of the row-sharded MoE: `1` on MORI's SDMA engines while the shared and the routed experts compute, `0` on RCCL |
+| `MORI_SHMEM_HEAP_SIZE` | `640MiB` | with MORI on: its heap on each GPU, taken from the KV cache |
 
 AITER lays the expert weights out at load for one of its two kernel sets, so
 `AITER_USE_PYHIP_A8W4_MOE` holds for a server start. By kernel time
@@ -198,13 +223,29 @@ AITER lays the expert weights out at load for one of its two kernel sets, so
   take 0.8 to 1.5 ms less of a decode step at 1 to 3 running requests. From 4
   running requests the two are within 0.5 ms of each other.
 
-The last three switches speed up prefill and leave decode as it is. SGLang's own
-default for them is `0`; the launcher turns them on. Total token throughput at
-0% cached against the same server with the switch at `0`, for 32K and 128K input
-and 1K output ([enablement record](kimi-k3.1-pro-enablement.md), section 13.4):
+The two `ROW_SHARDED` switches and the FlyDSL one speed up prefill and leave
+decode as it is. SGLang's own default for them is `0`; the launcher turns them
+on. Total token throughput at 0% cached against the same server with the switch
+at `0`, for 32K and 128K input and 1K output
+([enablement record](kimi-k3.1-pro-enablement.md), section 13.4):
 
 - The two row-sharded MoE switches together: +5.8% and +9.0%.
 - The FlyDSL sparse attention kernel: +2.8% and +3.1%.
+
+MORI SDMA comes on top of these and is off by default. It needs the MORI install
+of section 2:
+
+```bash
+SGLANG_ENABLE_ROCM_K3_MORI_SDMA=1 ./launch_tp8_server.sh
+```
+
+Every rank then logs `MORI SDMA enabled` at startup. `MORI SDMA disabled, using
+RCCL: <reason>` names what is missing; the server runs, on RCCL. A 16384-token
+prefill batch takes 1216 ms instead of 1289 ms (-5.7%), and the KV cache holds
+1,179,072 tokens instead of 1,221,568 (2026-12-19, by server traces;
+[enablement record](kimi-k3.1-pro-enablement.md), section 14). Do not combine it
+with speculative decoding (section 5): together they leave almost no free GPU
+memory at 128K input.
 
 One more variable is set by SGLang itself, for this model on gfx942:
 `AITER_CUSTOM_AG_MAX_SIZE=2097152`, the largest all-gather, in bytes per rank,

@@ -56,6 +56,14 @@ export SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_STREAM=${SGLANG_ENABLE_ROCM_K3_ROW_SHAR
 # Sparse attention of the DSA prefill: 1 runs AITER's FlyDSL kernel, 0 SGLang's Triton
 # kernel. SGLang's default is 0.
 export SGLANG_USE_AITER_FLYDSL_SPARSE_MLA_PREFILL=${SGLANG_USE_AITER_FLYDSL_SPARSE_MLA_PREFILL:-1}
+# Two transfers of the row-sharded MoE front on MORI's SDMA engines, under compute
+# kernels. Off by default: it needs MORI v1.2.5 (the guide's section 2), and MORI's heap
+# comes out of the KV cache.
+export SGLANG_ENABLE_ROCM_K3_MORI_SDMA=${SGLANG_ENABLE_ROCM_K3_MORI_SDMA:-0}
+if [ "${SGLANG_ENABLE_ROCM_K3_MORI_SDMA}" = 1 ]; then
+  export MORI_ENABLE_SDMA=1
+  export MORI_SHMEM_HEAP_SIZE=${MORI_SHMEM_HEAP_SIZE:-640MiB}
+fi
 # MXFP4 weights x FP8 activations: the MXFP8 values, held as E4M3 FNUZ on gfx942.
 # Needs AITER's gfx942 A8W4 kernels (MI325X only); otherwise the experts run as A16W4.
 export AITER_SITUV2_A8W4=1

@@ -10,7 +10,7 @@ import logging
 import re
 from array import array
 from collections.abc import Iterable
-from functools import cached_property
+from functools import cached_property, partial
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, List, Optional, Tuple
 
@@ -132,6 +132,7 @@ from sglang.srt.models.kimi_k3_amd.moe import (
     KimiK3MoEHipMixin,
     link_hip_paths,
     prepare_hip_paths,
+    prepare_row_sdma_hip,
     row_shard_bank_hooks_hip,
 )
 from sglang.srt.models.kimi_k3_vl import (
@@ -175,6 +176,7 @@ _EXPERT_WEIGHT_NAME = re.compile(r"experts\.\d+\.w[123]\.")
 _is_hip = is_hip()
 _is_gfx95 = is_gfx95_supported()
 _is_gfx942 = is_gfx942_supported()
+_use_mori_sdma = _is_gfx942 and envs.SGLANG_ENABLE_ROCM_K3_MORI_SDMA.get()
 _is_npu = is_npu()
 _aiter_k3_opt = get_bool_env_var("SGLANG_AITER_K3_OPT")
 if _is_gfx95:
@@ -3660,6 +3662,11 @@ class KimiK3LinearForCausalLM(nn.Module):
         self.model = KimiK3LinearModel(
             config, quant_config, prefix=maybe_prefix(prefix, "model")
         )
+        if _use_mori_sdma:
+            # a hook of the loader, which empties the cache around it: only when used
+            self.precompile_kernels_after_loading = partial(
+                prepare_row_sdma_hip, self.model
+            )
         self.start_layer = self.model.start_layer
         self.end_layer = self.model.end_layer
         self.pp_group = get_parallel().pp_group
@@ -4244,6 +4251,8 @@ class KimiK3ForConditionalGeneration(nn.Module):
             self.language_model.post_load_weights()
 
     def precompile_kernels_after_loading(self) -> None:
+        if _use_mori_sdma and self.language_model is not None:
+            self.language_model.precompile_kernels_after_loading()
         if self.config.language_only:
             return
         if self.vision_tower.precompile_fused_rope():

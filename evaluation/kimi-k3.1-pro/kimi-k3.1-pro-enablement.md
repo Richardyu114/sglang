@@ -25,7 +25,7 @@ MoE 的按行分片这两项的对照是 2026-12-15 测的，5.5 和 7.2 节各�
 轻重交替；第 3 到 8 节和第 11 节里单独跑 kernel 得到的绝对值都要带着它读。
 第 12 节是相对 `22df28ea35` 的总结：做了哪些优化、每一项单独的收益，以及 36 组逐格的对比。
 第 13 节是之后加的四项 prefill 优化：做法、和参考实现的差别、消融、GPQA 和检查，2026-12-21 和
-12-22 测的。
+12-22 测的。第 14 节是把两次 collective 换到 MORI 的 SDMA 引擎上，默认关，2026-12-19 测的。
 
 这些数字是什么、不是什么：
 
@@ -2679,7 +2679,7 @@ AITER 调优表的合并 GEMM。（2026-12-22：两个开关已经带到 gfx942�
     12-18 试过把打包的 all-gather 也叠到共享专家的 GEMM 上，两者各自慢了一倍，一个 16384 个
     token 的 batch 是 1310 ms 对 1312 ms，没有变。
   - 所以本节的收益来自前段只算 `T/8` 行、少一次输出的 all-gather 和汇集的字节减半，不是来自
-    通信和计算的重叠。
+    通信和计算的重叠。换成不占 CU 的传输（MORI 的 SDMA）之后才能真正重叠，见第 14 节。
 - `T` 不是 8 的倍数时和 7.2 节一样补齐，补的行是零。
 - 端到端的收益和检查在 13.4 节。只在 MI325X 上测过；MI300X 和 MI308X 走同一条代码路径，
   没有测。
@@ -5056,6 +5056,145 @@ collective 和假的 kernel 比过：中间张量、调用序列和输出全部�
 - 预量化只在专家是 pyhip 的布局（`AITER_USE_PYHIP_A8W4_MOE=1`）时生效；expert parallelism 不走。
 - 消融的每个对照只跑了一次。
 - 36 组和 DeepSWE 没有在这版代码上重跑；指南里的 36 组表是基线的。
+
+## 14. MORI SDMA：把两次 collective 藏到计算下面（2026-12-22）
+
+7.3 节的侧流让 collective 和计算同时发出，但 RCCL 的 collective 本身是 GPU 上的拷贝 kernel，和大的
+GEMM 抢 CU，一起跑约等于一前一后跑。MORI 的 SDMA 引擎搬数据不占 CU，这样才能真正重叠。本节把一层
+MoE 里有计算可以盖住的两次 collective 换到 SDMA 上，其余的留在 RCCL。
+
+结果：一个 16384 个 token 的 prefill batch 从 1289 ms 降到 1216 ms，**快 5.7%**；KV cache 少 3.5%。
+
+**状态。** 默认关（`SGLANG_ENABLE_ROCM_K3_MORI_SDMA=0`）。下面的数是 2026-12-19 在诊断 server 上测的
+（暖缓存，MORI v1.2.5），代码里已经有第 13 节的四项。之后把它移到了现在的代码上，只跑过 CPU 上的测试，
+还没有在 GPU 上重跑，也没有做干净环境的消融和 GPQA。
+
+### 14.1 哪些 collective 藏到了哪些计算下面
+
+一次 4096 个 token 及以上的调用，一层 MoE：
+
+```text
+   main stream: compute                      side stream: communication
+   --------------------                      --------------------------
+   router + latent GEMM (T/8 rows)           all-gather x [T,7168]             RCCL
+   top-k, quantize to fp8, pack                        |
+             |                                         |
+             |<--------------- wait for x -------------+
+             |                                         |
+ +-----------+-----------------------------------------+-------------------------------+
+ | (1)  shared experts, all T rows           all-gather packed rows            SDMA    |
+ |      GEMM [1536,7168]                     (fp8 rows, scales, top-k)                 |
+ |      SiTU(gate) * up                      put, then wait for the flags:             |
+ |      GEMM [7168,768]                      no copy kernel on the CUs                 |
+ +-----------+-----------------------------------------+-------------------------------+
+             |<------------ join, unpack --------------+
+             |                                         |
+ +-----------+-----------------------------------------+-------------------------------+
+ | (2)  routed experts, W4A8, all T rows     reduce-scatter shared_part        SDMA    |
+ |      reads the unpacked fp8 rows,         = all-to-all of the 8 row bands           |
+ |      scales and top-k                       + a local sum (0.1 ms on the CUs)       |
+ +-----------+-----------------------------------------+-------------------------------+
+             |                                         |
+             +------------- latent_part -------------->|
+                                             reduce-scatter latent_part        RCCL
+             |<--------------- join -------------------+
+   RMSNorm, up-projection, add3 (T/8 rows)
+```
+
+- **(1) 打包的 all-gather 藏到共享专家的两个 GEMM 下面。** 原来主流要等它完成才能往下走；共享专家只用
+  `x`，不用打包的内容，所以主流改成只等 `x`，算完共享专家再取打包的结果。
+- **(2) 共享部分和的 reduce-scatter 藏到路由专家下面。** 原来就是同时发出的，但 RCCL 抢 CU，把路由专家
+  拖慢了。`mori.ccl` 没有单独的 reduce-scatter，用一次 all-to-all（每个 rank 把第 p 个行带发给 rank p）
+  加本地把收到的 8 份相加代替。
+
+一层里全部六次 collective（括号里是一个 16384 个 token 的 chunk 的总大小）：
+
+| Collective | 现在走 | 藏在哪个计算下面 | 为什么 |
+|:---|:---|:---|:---|
+| 打包的 all-gather（61 MB） | **SDMA** | 共享专家的两个 GEMM | 见 (1) |
+| 共享部分和的 reduce-scatter（235 MB） | **SDMA** | 路由专家 | 见 (2) |
+| MoE 输入 `x` 的 all-gather（235 MB） | RCCL | 前置 GEMM，只盖住一小段 | 在关键路径上，SDMA 单独搬不比 RCCL 快；模拟里两次 all-gather 都换反而更慢（1825 对 1724 us） |
+| Latent 部分和的 reduce-scatter（117 MB） | RCCL | 没有 | 后面没有计算可以盖住它；换过，整个收益就没了（1289 ms） |
+| 注意力输出的 reduce-scatter（235 MB） | RCCL | 没有 | 前后都在等它 |
+| 注意力输入的 all-gather（235 MB） | RCCL | 没有 | 同上 |
+
+### 14.2 一层的时间线
+
+从 trace 里各取一个接近中位数的 KDA 层，只画 MoE 部分（16384 行，rank 0）：
+
+```text
+one character = 0.1 ms; "." = nothing of 0.1 ms or more runs
+
+RCCL only                                                          7.45 ms
+ ms    0         1         2         3         4         5         6         7
+ main  FF.qqq..........GGGGGGGGGG.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE......T.
+ side  XXXXXXXXXXXXXPPP..........SSSSSSSSSSS..............................LLLLL...
+                    ^ main waits for P     ^ S and E share the CUs
+
+with SDMA                                                          6.77 ms
+ ms    0         1         2         3         4         5         6         7
+ main  FF.qqq........GGGGGGGGG.EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE.....TT
+ side  XXXXXXXXXXXXXXpp........ssssssss.+...........................LLLLL..
+                     ^ (1) p under G  ^ (2) s under E
+
+ main stream: F  router + latent GEMM on T/8 rows     q  top-k, quantize, pack
+              G  the shared experts' two GEMMs        E  routed experts
+              T  latent up-projection on T/8 rows
+ side stream: X  all-gather of the MoE input          L  reduce-scatter, latent
+              P  packed all-gather, RCCL              p  the same on SDMA
+              S  reduce-scatter, shared, RCCL         s  the same on SDMA
+              +  local sum of the 8 received bands
+```
+
+- 打包的汇集之后主流不再空等，约省 0.25 ms。
+- 共享的 reduce-scatter 不再抢 CU，路由专家从 4.03 ms 降到 3.62 ms，省 0.41 ms。
+
+### 14.3 收益
+
+**Server 里**（官方 `run_profile.sh` 的 trace，32K 的输入，16384 行的 batch，中位数）：
+
+| | 都走 RCCL | 两次走 SDMA | |
+|:---|---:|---:|---:|
+| 一个 KDA 层，ms | 13.04 | 12.27 | -5.9% |
+| 一个 KDA 层加一个 DSA 层，ms | 29.27 | 27.66 | -5.5% |
+| 一个 16384 个 token 的 batch，ms | 1289 | **1216** | **-5.7%** |
+| KV cache，token | 1,221,568 | 1,179,072 | -3.5% |
+
+KV cache 少的是 MORI 的堆，每张卡 640 MiB。
+
+**为什么 SDMA 能重叠而 RCCL 不能**（8 卡，设备侧计时，us；自写脚本，不在仓库里）：
+
+| 同时跑的 | 只有计算 | 加 RCCL | 加 SDMA |
+|:---|---:|---:|---:|
+| 一个 GEMM 和 119.5 MB 的 all-gather，都完成（一前一后是 884） | 455 | 939 | **569** |
+| 8 个 GEMM 和 235 MB 的 reduce-scatter，都完成 | 3808 | 4933 | **4029** |
+
+**检查**（2026-12-19，诊断 server）：把每一次 SDMA 的 reduce-scatter 和 RCCL 的结果比对，0 次不一致；
+0 次等待超时；冒烟和 `check_prefill_decode.py` 通过；128K 的 prompt 上最满的卡最少还空 6.5 GiB，和不开
+SDMA 时一样。
+
+### 14.4 怎么接的
+
+- 封装在 `layers/mori_sdma.py`：建 MORI 的共享内存堆和两个传输（`AllgatherSdma`、`All2allSdma`），所有
+  MoE 层共用一对。`kimi_k3_amd/moe.py` 的 `shard_front` 发起打包的汇集，留下一个 `join`；
+  `_forward_row_front` 算完共享专家再调它。RCCL 走同一套流程，只是 `join` 之前已经等完。
+- 初始化在权重全部整理好之后。MORI v1.2.5 如果在加载权重的过程中导入，会让约 10 GiB 被替换下来的旧权重
+  释放不掉，KV cache 少一半以上。
+- **护栏。** 启动时检查 MORI 的接口和堆的大小，用已知数据自检一次（带超时），各 rank 投票；任何一个
+  rank 不满足，全部留在 RCCL，日志写 `MORI SDMA disabled, using RCCL: <原因>`。放不下的 batch（每个 rank
+  超过 2048 行）那一次走 RCCL。`SGLANG_DEBUG_ROCM_K3_MORI_SDMA_RS=1` 把每次 reduce-scatter 和 RCCL 比对，
+  很慢，只用来查问题。
+- 单测 `test/registered/unit/layers/test_mori_sdma.py`（CPU，用假的 MORI）：收发的次序、FP8 和 BF16 两种
+  打包、各种失败时退回 RCCL、只在权重整理好之后初始化。
+
+### 14.5 限制
+
+- 只在 8 张 MI325X、TP8、单机上测过。
+- MORI 的 `All2allSdma` 等对端时有上限，超时之后打印 `Timeout waiting for data` 然后继续，结果会不完整。
+  测试里没有出现过；日志里一旦有这一行，那次的结果就不能用。
+- **不要和 DFLASH 推测解码一起开。** 两个一起开时，128K 的 prompt 上最满的卡只剩 0.11 GiB，要先重新做
+  显存预算。
+- Attention DCP 不受影响：这条路径在按行分片的前段里，DCP 下前段不走，两次 collective 也就不走 SDMA。
 
 ## 附录 A：server 里的 kernel 比单独跑慢的原因：功耗上限下的降频和负载的轻重交替（2026-12-15 的诊断）
 

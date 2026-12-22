@@ -1105,6 +1105,11 @@ class Envs:
     # gfx942 DSA prefill under the `triton` backend: AITER's FlyDSL sparse MLA kernel
     # instead of the Triton one. Needs SGLANG_USE_AITER, FP8 KV and no attention DCP.
     SGLANG_USE_AITER_FLYDSL_SPARSE_MLA_PREFILL = EnvBool(False)
+    # Kimi-K3 gfx942 TP8 prefill: two transfers of the row-sharded MoE front run on MORI's
+    # SDMA engines under compute kernels. Needs MORI_ENABLE_SDMA=1 and MORI_SHMEM_HEAP_SIZE.
+    SGLANG_ENABLE_ROCM_K3_MORI_SDMA = EnvBool(False)
+    # Compares every such reduce-scatter with RCCL's; slow.
+    SGLANG_DEBUG_ROCM_K3_MORI_SDMA_RS = EnvBool(False)
     # gfx950 / gfx942: GiB kept out of torch's allocator for HSA queue scratch (0: none)
     SGLANG_ROCM_RUNTIME_RESERVE_GB = EnvFloat(0.0)
     # Run the gfx950 TP4 quick all-reduce on the JIT build (quick_all_reduce_hip) instead of

@@ -6,7 +6,7 @@ which imports this mixin. ROCm keeps the multicast all-reduce fusion disabled.
 
 from __future__ import annotations
 
-from functools import cache, cached_property
+from functools import cache, cached_property, partial
 from typing import TYPE_CHECKING, Callable, Optional
 
 import msgspec
@@ -42,6 +42,7 @@ from sglang.srt.utils.common import cdiv, get_bool_env_var
 
 if TYPE_CHECKING:
     from sglang.kernels.ops.communication.k3_ll_comm_hip import LLComm
+    from sglang.srt.layers.mori_sdma import SdmaFront
 
 _is_gfx95 = is_gfx95_supported()
 _is_gfx942 = is_gfx942_supported()
@@ -112,6 +113,25 @@ def _eager_side_stream() -> Optional[torch.cuda.Stream]:
     return _hip_moe_side_stream(torch.cuda.current_stream().device)
 
 
+def _unpack_row_front(
+    packed_all: torch.Tensor,
+    *,
+    num_tokens: int,
+    widths: list[int],
+    dtypes: list[torch.dtype],
+    top_k: int,
+) -> tuple[tuple[torch.Tensor, ...], torch.Tensor, torch.Tensor]:
+    """(routed input's parts, top-k ids, top-k weights) of every rank from the bytes
+    shard_front packed, as dense rows in the dtypes they were packed from: the
+    experts read no stride."""
+    *routed, topk = [
+        rows.contiguous().view(dtype)
+        for rows, dtype in zip(packed_all[:num_tokens].split(widths, dim=-1), dtypes)
+    ]
+    ids = topk[:, :top_k].contiguous().view(torch.int32)
+    return tuple(routed), ids, topk[:, top_k:].contiguous()
+
+
 def _vector_aligned(t: torch.Tensor) -> bool:
     """Rows the SiTU launch's cast can read as 16-byte vectors."""
     return (
@@ -138,6 +158,9 @@ class KimiK3MoEHipMixin:
     # shard_front gathered for the forward after it.
     _row_front_on = False
     _row_front_out: Optional[tuple] = None
+    # Set by prepare_row_sdma_hip: MORI's SDMA transfers for shard_front's packed
+    # gather and the shared experts' reduce-scatter. None keeps RCCL.
+    _row_sdma: Optional[SdmaFront] = None
     # Set by link_row_sharded_stream_hip when every later layer reads a stream
     # left on row shards (SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_STREAM, PP1).
     _row_stream = False
@@ -412,6 +435,23 @@ class KimiK3MoEHipMixin:
             return
         self._row_front_on = True
 
+    def _prepare_row_sdma(self) -> None:
+        """Hands shard_front MORI's SDMA transfers, one pair for all layers of a shape."""
+        if (
+            self._row_front_on
+            and self.tp_size == 8
+            and not envs.SGLANG_ENABLE_DETERMINISTIC_INFERENCE.get()
+        ):
+            from sglang.srt.layers.mori_sdma import create_sdma_front
+
+            self._row_sdma = create_sdma_front(
+                tp=get_parallel().tp_group,
+                hidden=self._front_w.shape[1],
+                latent=self.moe_hidden_size,
+                top_k=self.topk.topk_config.top_k,
+                debug=envs.SGLANG_DEBUG_ROCM_K3_MORI_SDMA_RS.get(),
+            )
+
     def shard_front(self, normed: torch.Tensor, num_tokens: int) -> bool:
         """The row-sharded batch's front on this rank's padded rows of the
         normed FFN input: router top-k and latent from the merged front weight.
@@ -437,6 +477,10 @@ class KimiK3MoEHipMixin:
             side_stream,
             lambda: tp_group.all_gather_into_tensor(normed_all, normed.contiguous()),
         )
+        # what the shared experts wait for when the packed gather runs under them
+        normed_ready = None
+        if self._row_sdma is not None and side_stream is not None:
+            normed_ready = side_stream.record_event()
         # in the fused front's dtype (fp32 on gfx950 under AITER)
         fused = _k3_bf16_gemm(
             normed,
@@ -454,35 +498,56 @@ class KimiK3MoEHipMixin:
             ],
             dim=-1,
         )
-        # one gather for the routed input, its scales and the top-k; bytes travel
-        # as bf16 pairs
+        # one gather for the routed input, its scales and the top-k
         parts = (*self._routed_gather_parts(routed_input.to(normed.dtype)), topk)
-        widths = [part.shape[1] * part.element_size() for part in parts]
+        unpack = partial(
+            _unpack_row_front,
+            num_tokens=num_tokens,
+            widths=[part.shape[1] * part.element_size() for part in parts],
+            dtypes=[part.dtype for part in parts],
+            top_k=top_k,
+        )
         packed = torch.cat([part.view(torch.uint8) for part in parts], dim=-1)
+        join = self._gather_packed_front(packed, unpack, side_stream, normed_ready)
+        self._row_front_out = (join, num_tokens, normed, normed_all)
+        return True
+
+    def _gather_packed_front(
+        self,
+        packed: torch.Tensor,
+        unpack: Callable,
+        side_stream: Optional[torch.cuda.Stream],
+        normed_ready: Optional[torch.cuda.Event],
+    ) -> Callable[[], tuple]:
+        """All-gathers shard_front's packed rows behind the normed gather on the side
+        stream. Returns the join, which gives unpack() of every rank's rows. RCCL
+        copies on the CUs, so its gather is joined here; MORI's SDMA engines leave
+        the CUs to the shared experts, which run before their caller joins."""
+        # bytes travel as bf16 pairs
+        block = packed.view(torch.bfloat16)
+        if normed_ready is not None and self._row_sdma.packed.fits(block):
+            transfer = self._row_sdma.packed
+            _run_on_side_stream(side_stream, lambda: transfer.start(block, side_stream))
+            normed_ready.wait(torch.cuda.current_stream())
+
+            def join():
+                # packed stays alive to here, and unpack copies out of MORI's buffer
+                rows = transfer.finish()
+                torch.cuda.current_stream().wait_stream(side_stream)
+                return unpack(rows.view(packed.dtype))
+
+            return join
         packed_all = packed.new_empty(self.tp_size * packed.shape[0], packed.shape[1])
-        # behind the normed gather on the side stream
         _run_on_side_stream(
             side_stream,
-            lambda: tp_group.all_gather_into_tensor(
-                packed_all.view(torch.bfloat16), packed.view(torch.bfloat16)
+            lambda: get_parallel().tp_group.all_gather_into_tensor(
+                packed_all.view(torch.bfloat16), block
             ),
         )
         if side_stream is not None:
             torch.cuda.current_stream().wait_stream(side_stream)
-        # dense rows in the dtypes they were packed from: the experts read no stride
-        gathered = [
-            rows.contiguous().view(part.dtype)
-            for rows, part in zip(packed_all[:num_tokens].split(widths, dim=-1), parts)
-        ]
-        topk_all = gathered[-1]
-        self._row_front_out = (
-            tuple(gathered[:-1]),
-            topk_all[:, :top_k].contiguous().view(torch.int32),
-            topk_all[:, top_k:].contiguous(),
-            normed,
-            normed_all,
-        )
-        return True
+        gathered = unpack(packed_all)
+        return lambda: gathered
 
     def _forward_row_front(self, prefix_sum: torch.Tensor) -> torch.Tensor:
         """The routed experts on what shard_front gathered and the latent
@@ -491,9 +556,8 @@ class KimiK3MoEHipMixin:
         reduce-scatter on the side stream under the routed experts."""
         from sglang.srt.models.kimi_k3 import _k3_bf16_gemm
 
-        routed, topk_ids, topk_weights, normed, normed_all = self._row_front_out
+        join, num_tokens, normed, normed_all = self._row_front_out
         self._row_front_out = None
-        num_tokens = topk_ids.shape[0]
         rows = normed.shape[0]
         tp_group = get_parallel().tp_group
         side_stream = _eager_side_stream()
@@ -508,10 +572,22 @@ class KimiK3MoEHipMixin:
             self.shared_experts.act_fn(gate_up),
             self.shared_experts.down_proj.weight,
         )
+        # on SDMA the packed gather ran under the two GEMMs above
+        routed, topk_ids, topk_weights = join()
         shared = shared_rows.new_empty(rows, shared_rows.shape[1])
-        _run_on_side_stream(
-            side_stream, lambda: tp_group.reduce_scatter_tensor(shared, shared_rows)
-        )
+        scatter = None
+        if self._row_sdma is not None and side_stream is not None:
+            if self._row_sdma.shared.fits(shared_rows):
+                scatter = self._row_sdma.shared
+        if scatter is not None:
+            _run_on_side_stream(
+                side_stream,
+                lambda: scatter.start(shared_rows.contiguous(), side_stream),
+            )
+        else:
+            _run_on_side_stream(
+                side_stream, lambda: tp_group.reduce_scatter_tensor(shared, shared_rows)
+            )
         latent_rows = normed.new_empty(rows * self.tp_size, self.moe_hidden_size)
         self._forward_routed_gathered(
             routed=routed,
@@ -521,6 +597,9 @@ class KimiK3MoEHipMixin:
         )
         latent_rows[num_tokens:].zero_()
         latent = latent_rows.new_empty(rows, self.moe_hidden_size)
+        if scatter is not None:
+            # blocks the host until the peers' bands are in: after the experts' launch
+            scatter.finish(shared)
         _run_on_side_stream(
             side_stream, lambda: tp_group.reduce_scatter_tensor(latent, latent_rows)
         )
@@ -874,6 +953,17 @@ def link_hip_paths(model) -> None:
     if _is_gfx95:
         link_column_tails_hip(model)
     link_row_sharded_stream_hip(model)
+
+
+def prepare_row_sdma_hip(model) -> None:
+    """gfx942 with SGLANG_ENABLE_ROCM_K3_MORI_SDMA: the SDMA transfers of a
+    KimiK3LinearModel's row-sharded fronts. A collective over the TP group. Runs once
+    the weights are final: MORI imported during the load kept 10 GiB of replaced
+    weights alive."""
+    for i in range(model.start_layer, model.end_layer):
+        mlp = model.layers[i].mlp
+        if isinstance(mlp, KimiK3MoEHipMixin):
+            mlp._prepare_row_sdma()
 
 
 # A collective over the TP group on its first call: the model makes it at
