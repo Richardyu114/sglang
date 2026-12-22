@@ -383,11 +383,21 @@ def pre_permute_standard_to_aiter(
         hidden_states = hidden_states * topk_weights.to(hidden_states.dtype)
         topk_weights = torch.ones_like(topk_weights)
 
+    # AITER's gfx942 A8W4 experts take one FP32 scale per gathered FP8 row.
+    row_scale = dispatch_output.hidden_states_scale
+    fp8_rows = (
+        row_scale is not None
+        and quant_info.quant_type == AiterQuantType.PER_1X32
+        and hidden_states.element_size() == 1
+        and row_scale.dtype == torch.float32
+    )
     return AiterRunnerInput(
         hidden_states=hidden_states,
         topk_ids=topk_ids.to(torch.int32),
         topk_weights=topk_weights,
         quant_type=quant_info.quant_type,
+        a1_scale=row_scale if fp8_rows else None,
+        output_dtype=torch.bfloat16 if fp8_rows else None,
     )
 
 

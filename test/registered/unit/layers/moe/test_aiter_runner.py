@@ -247,5 +247,49 @@ def test_mori_pre_permute_consumes_dispatcher_cap(
         assert result.output.data_ptr() == dispatched.expert_output.data_ptr()
 
 
+def test_gathered_fp8_row_scale_reaches_the_runner_input():
+    from sglang.srt.layers.moe.fused_moe_triton.layer import FusedMoE
+    from sglang.srt.layers.moe.token_dispatcher.standard import (
+        GatheredFp8RowScale,
+        StandardDispatchOutput,
+    )
+    from sglang.srt.layers.moe.topk import StandardTopKOutput
+
+    def dispatch(hidden_states, topk_output):
+        return StandardDispatchOutput(hidden_states, None, topk_output)
+
+    layer = SimpleNamespace(dispatcher=SimpleNamespace(dispatch=dispatch))
+    ids = torch.zeros((3, 2), dtype=torch.int32)
+    topk_output = StandardTopKOutput(torch.ones((3, 2)), ids, None)
+    rows = torch.arange(12, dtype=torch.uint8).view(3, 4).view(torch.float8_e4m3fnuz)
+    scale = torch.tensor([0.25, 0.5, 1.0], dtype=torch.float32)
+    gathered = FusedMoE._dispatch_with_pre_quant(
+        layer, rows, topk_output, GatheredFp8RowScale(scale)
+    )
+    result = aiter_runner.pre_permute_standard_to_aiter(
+        gathered, _quant_info(), MoeRunnerConfig(), {}
+    )
+    assert result.hidden_states is rows
+    assert result.a1_scale is scale
+    assert result.output_dtype == torch.bfloat16
+
+    bf16 = torch.zeros((3, 4), dtype=torch.bfloat16)
+    plain = FusedMoE._dispatch_with_pre_quant(layer, bf16, topk_output, None)
+    assert plain.hidden_states is bf16
+    block_scales = torch.ones((3, 1), dtype=torch.uint8)
+    for dispatched, info in (
+        (plain, _quant_info()),
+        (StandardDispatchOutput(bf16, scale, topk_output), _quant_info()),
+        (gathered, _quant_info(quant_type=AiterQuantType.PER_TOKEN)),
+        (StandardDispatchOutput(rows, block_scales, topk_output), _quant_info()),
+    ):
+        result = aiter_runner.pre_permute_standard_to_aiter(
+            dispatched, info, MoeRunnerConfig(), {}
+        )
+        assert result.hidden_states is dispatched.hidden_states
+        assert result.a1_scale is None
+        assert result.output_dtype is None
+
+
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))

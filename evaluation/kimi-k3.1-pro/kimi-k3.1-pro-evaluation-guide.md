@@ -184,6 +184,9 @@ settings are environment variables:
 | `EXTRA_ARGS` | empty | appended to the `sglang serve` command; a repeated flag overrides the launcher's |
 | `SGLANG_ADMIN_API_KEY` | `kimi-k31-admin` | the server's admin key |
 | `AITER_USE_PYHIP_A8W4_MOE` | `1` | which AITER kernels run the W4A8 experts: `1` its pyhip backend, `0` its own |
+| `SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_ROUTED_FRONT` | `1` | MoE in prefill calls of 4096 or more tokens: `1` runs the router and the experts' input projection on each rank's 1/8 of the rows, `0` on all of them |
+| `SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_STREAM` | `1` | the same calls: `1` leaves the MoE output on each rank's rows until the next layer has read it, `0` gathers it in every layer |
+| `SGLANG_USE_AITER_FLYDSL_SPARSE_MLA_PREFILL` | `1` | which kernel runs the DSA sparse attention in prefill: `1` AITER's FlyDSL kernel, `0` SGLang's Triton kernels |
 
 AITER lays the expert weights out at load for one of its two kernel sets, so
 `AITER_USE_PYHIP_A8W4_MOE` holds for a server start. By kernel time
@@ -194,6 +197,14 @@ AITER lays the expert weights out at load for one of its two kernel sets, so
 - AITER's own kernels, FlyDSL up to 512 tokens per call and assembly above,
   take 0.8 to 1.5 ms less of a decode step at 1 to 3 running requests. From 4
   running requests the two are within 0.5 ms of each other.
+
+The last three switches speed up prefill and leave decode as it is. SGLang's own
+default for them is `0`; the launcher turns them on. Total token throughput at
+0% cached against the same server with the switch at `0`, for 32K and 128K input
+and 1K output ([enablement record](kimi-k3.1-pro-enablement.md), section 13.4):
+
+- The two row-sharded MoE switches together: +5.8% and +9.0%.
+- The FlyDSL sparse attention kernel: +2.8% and +3.1%.
 
 One more variable is set by SGLang itself, for this model on gfx942:
 `AITER_CUSTOM_AG_MAX_SIZE=2097152`, the largest all-gather, in bytes per rank,
@@ -409,21 +420,25 @@ from ModelScope. `./run_gpqa.sh --limit 8` answers only the first 8, to check
 the setup.
 
 EvalScope ends with its `Overall report table` and `Overall perf table`.
-Expected, from the run of 2026-12-14 (the table prints the score as `95%`; the
-report file has 0.9495):
+Expected, from a run of 2026-12-22 that was the first load of a freshly started
+server (the report file has 0.9394):
 
 | Model | Dataset | Metric | Subset | Num | Correct | Score |
 |:---|:---|:---|:---|---:|---:|---:|
-| Kimi-K3.1-Pro | GPQA-Diamond | Accuracy | default | 198 | 188 | 94.9% |
+| Kimi-K3.1-Pro | GPQA-Diamond | Accuracy | default | 198 | 186 | 93.9% |
 
 | Model | Dataset | Num | Avg Lat | Avg TTFT | Avg TPOT | Avg Thpt | Avg In | Avg Out |
 |:---|:---|---:|---:|---:|---:|---:|---:|---:|
-| Kimi-K3.1-Pro | GPQA-Diamond | 198 | 225.643 s | 583.3 ms | 39.6 ms | 26.79 tok/s | 344 | 6045 |
+| Kimi-K3.1-Pro | GPQA-Diamond | 198 | 242.27 s | 1989.8 ms | 39.6 ms | 27.61 tok/s | 344 | 6690 |
 
-The official score is 94.2. The run took 43 minutes 16 seconds, for 1.2 M generated tokens. Half of the
-answers are shorter than 2,400 tokens, but eight were longer than 32,000 and
-the longest was 64,175 tokens. No answer was cut off at `max_tokens`. The
-duration follows the longest answers and changes from run to run.
+The official score is 94.2. The answers are sampled at temperature 1.0, so the
+score changes from run to run. The run took 64 minutes 30 seconds, for 1.32 M
+generated tokens. Half of the answers are shorter than 2,400 tokens, but eight
+were longer than 32,000; one of them repeated itself up to the `max_tokens`
+limit of 131,072 and counts as wrong. The duration follows the longest answers.
+`Avg TTFT` includes the first batch of a freshly started server, which waits
+about 9 s once; on a server that has already served long prompts it is about
+0.55 s.
 
 EvalScope writes the files of a run to `logs/gpqa/<timestamp>/`: the answers
 with their reasoning in `predictions/`, the score of each question in

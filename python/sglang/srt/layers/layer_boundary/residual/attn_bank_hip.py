@@ -1,8 +1,8 @@
 """The FFN read of Kimi-K3's gfx950 / gfx942 row-sharded latent-MoE tail
 (``AttnBankState.ffn_row_shard``): the attention output's sum completed onto
 this rank's 1/TP of the rows and read there, leaving the written residual on the
-shard. With SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_STREAM (gfx950) the stream stays on
-those (possibly short) row shards, and the next read aggregates the bank there and
+shard. With SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_STREAM the stream stays on those
+(possibly short) row shards, and the next read aggregates the bank there and
 gathers what it read."""
 
 from dataclasses import dataclass

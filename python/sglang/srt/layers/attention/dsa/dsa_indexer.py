@@ -152,9 +152,6 @@ _is_fp8_fnuz = is_fp8_fnuz()
 _is_gfx95_supported = is_gfx95_supported()
 _use_aiter_gfx95 = _use_aiter and _is_gfx95_supported
 _is_gfx942_supported = is_gfx942_supported()
-# The row split gathers its top-k as equal slots through the group's all-gather
-# (dsa_indexer_hip), on gfx942 as on gfx950; AITER's size cap picks AITER or RCCL.
-_use_aiter_tp_split = _use_aiter and (_is_gfx95_supported or _is_gfx942_supported)
 _is_gfx1250_supported = is_gfx1250_supported()
 # Whether the aiter preshuffle paged-MQA path (page_size=64 + Preshuffle=True +
 # KVBlockSize=64) can be used. Falls back to the legacy page_size=1 / KVBlockSize=1
@@ -1997,7 +1994,7 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
 
         dst, dst_base = topk_dst, 0
         if tp_split is not None:
-            if _use_aiter_tp_split:
+            if _use_aiter_gfx95:
                 gather_buf, dst = dsa_indexer_hip.tp_split_topk_rows(
                     tp_split, row_hi - row_lo, self.index_topk, device
                 )
@@ -2067,7 +2064,7 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
             dcp_all_gather_rows_(topk_dst, row_per, row_slot)
             if topk_dst is not topk_result:
                 topk_result[:q_offset] = topk_dst[:q_offset]
-        if tp_split is not None and _use_aiter_tp_split:
+        if tp_split is not None and _use_aiter_gfx95:
             dsa_indexer_hip.tp_split_gather_topk(
                 tp_split, gather_buf, topk_result[:q_offset]
             )
@@ -2165,7 +2162,7 @@ class Indexer(DSANPUIndexerMixin, BaseFusedOp):
             # the top-k gather is all_gatherv, which runs on PyNCCL only; aiter's
             # (dsa_indexer_hip.tp_split_gather_topk) does not need it
             or (
-                not _use_aiter_tp_split
+                not _use_aiter_gfx95
                 and (group.pynccl_comm is None or not group.pynccl_comm.available)
             )
         ):

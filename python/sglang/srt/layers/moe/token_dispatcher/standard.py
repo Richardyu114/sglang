@@ -56,6 +56,14 @@ except ImportError:
     nvfp4_block_scale_interleave_flashinfer = None
 
 
+class GatheredFp8RowScale(NamedTuple):
+    """pre_quant_input whose ``hidden_states`` are already fp8 rows, quantized by
+    AITER for its experts before a gather: one fp32 scale per row, carried as
+    ``hidden_states_scale``."""
+
+    scale: torch.Tensor
+
+
 class StandardDispatchOutput(NamedTuple):
     """Standard dispatch output."""
 

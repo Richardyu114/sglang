@@ -1096,10 +1096,15 @@ class Envs:
     # Enabled by default for supported configurations; set to 0 to disable.
     SGLANG_M3_USE_AITER_FUSED_QKNORM = EnvBool(True)
     SGLANG_USE_AITER_AG = EnvBool(True)
-    # Kimi-K3 gfx950 prefill: the MoE front on row shards, shared experts TP-sharded
+    # Kimi-K3 gfx950 / gfx942 prefill: the MoE front on row shards,
+    # shared experts TP-sharded
     SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_ROUTED_FRONT = EnvBool(False)
-    # Kimi-K3 gfx950 prefill: leave the stream on each rank's rows after the row-sharded tail
+    # Kimi-K3 gfx950 / gfx942 prefill: after the row-sharded tail,
+    # leave the stream on each rank's rows
     SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_STREAM = EnvBool(False)
+    # gfx942 DSA prefill under the `triton` backend: AITER's FlyDSL sparse MLA kernel
+    # instead of the Triton one. Needs SGLANG_USE_AITER, FP8 KV and no attention DCP.
+    SGLANG_USE_AITER_FLYDSL_SPARSE_MLA_PREFILL = EnvBool(False)
     # gfx950 / gfx942: GiB kept out of torch's allocator for HSA queue scratch (0: none)
     SGLANG_ROCM_RUNTIME_RESERVE_GB = EnvFloat(0.0)
     # Run the gfx950 TP4 quick all-reduce on the JIT build (quick_all_reduce_hip) instead of

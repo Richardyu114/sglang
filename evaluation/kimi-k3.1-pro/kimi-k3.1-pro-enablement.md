@@ -10,8 +10,8 @@
 
 | 仓库 | 版本 | 改动 |
 |:---|:---|:---|
-| [sglang](https://github.com/Richardyu114/sglang) | 分支 `kimi-k31-pro-gfx942`，基于 `v1.0.0` | `mxfp4.py`：gfx942 kernel 读取的专家权重布局、MI325X 上的 W4A8 专家；W4A8 的权重布局由 AITER 的 `shuffle_moe_a8w4_gfx942` 给出，SGLang 里没有 pyhip。`dsa_indexer.py`、`dsa_indexer_hip.py`：prefill 的 DSA indexer 打分改用 AITER 的 FlyDSL kernel（5.1 节）；打分和 top-k 按行拆分到各个 rank，`distributed/bootstrap_rocm.py` 是它需要的显存预留（5.5 节）。`kimi_k3.py`、`kimi_k3_amd/moe.py`、`layer_boundary/residual/attn_bank.py`：长 prefill 的 latent 上投影拆分到各个 rank，2048 到 4095 个 token 的调用按列，4096 个及以上按行（第 7 节）。`kimi_k3_amd/kimi_k31_bf16_tuned_gemm.csv`：decode batch 大小下五个 BF16 GEMM 在 MI325X 上的 kernel 行；`kimi_k3_amd/env_defaults.py`、`arg_groups/model_hook.py`：在 gfx942 上也把这张表交给 AITER（第 6 节）。`kda_gfx942_prefill.py`、`kda_triton.py`、`kda_backend.py`：KDA 的 prefill 在 gfx942 上改用 AITER 的 FlashKDA（10.2 节）。`kda_decode_gfx950.py`、`kda_fused_decode_gfx950.py`、`kda_backend.py`：KDA 的 decode 在 gfx942 上用融合的 HIP C++ kernel（10.3 节）。`kimi_k3.py`：256 个 token 以内的调用合并 KDA 的输入投影（10.4 节）。`fla/kda.py`、`dsa_indexer.py`、`env_defaults.py`、`runtime_context.py`：10.5 节的几处。以及本目录 |
-| [aiter](https://github.com/Richardyu114/aiter) | 分支 `kimi-k31-pro-gfx942`，基于 `v0.1.31.post1` | 把 pyhip 接成 gfx942 上 W4A8 专家的第二个 kernel 后端：安装依赖、加载时的权重布局入口、`fused_moe` 里的分发（3.3 节）。FlashKDA 在 gfx942 上的配置、分段门槛和 Triton 路径的 kernel 内快照（10.2 节） |
+| [sglang](https://github.com/Richardyu114/sglang) | 分支 `kimi-k31-pro-gfx942`，基于 `v1.0.0` | `mxfp4.py`：gfx942 kernel 读取的专家权重布局、MI325X 上的 W4A8 专家；W4A8 的权重布局由 AITER 的 `shuffle_moe_a8w4_gfx942` 给出，SGLang 里没有 pyhip。`dsa_indexer.py`、`dsa_indexer_hip.py`：prefill 的 DSA indexer 打分改用 AITER 的 FlyDSL kernel（5.1 节）；打分和 top-k 按行拆分到各个 rank，`distributed/bootstrap_rocm.py` 是它需要的显存预留（5.5 节）。`kimi_k3.py`、`kimi_k3_amd/moe.py`、`layer_boundary/residual/attn_bank.py`：长 prefill 的 latent 上投影拆分到各个 rank，2048 到 4095 个 token 的调用按列，4096 个及以上按行（第 7 节）。`kimi_k3_amd/kimi_k31_bf16_tuned_gemm.csv`：decode batch 大小下五个 BF16 GEMM 在 MI325X 上的 kernel 行；`kimi_k3_amd/env_defaults.py`、`arg_groups/model_hook.py`：在 gfx942 上也把这张表交给 AITER（第 6 节）。`kda_gfx942_prefill.py`、`kda_triton.py`、`kda_backend.py`：KDA 的 prefill 在 gfx942 上改用 AITER 的 FlashKDA（10.2 节）。`kda_decode_gfx950.py`、`kda_fused_decode_gfx950.py`、`kda_backend.py`：KDA 的 decode 在 gfx942 上用融合的 HIP C++ kernel（10.3 节）。`kimi_k3.py`：256 个 token 以内的调用合并 KDA 的输入投影（10.4 节）。`fla/kda.py`、`dsa_indexer.py`、`env_defaults.py`、`runtime_context.py`：10.5 节的几处。四项 prefill 优化的文件列在 13.1 节。以及本目录 |
+| [aiter](https://github.com/Richardyu114/aiter) | 分支 `kimi-k31-pro-gfx942`，基于 `v0.1.31.post1` | 把 pyhip 接成 gfx942 上 W4A8 专家的第二个 kernel 后端：安装依赖、加载时的权重布局入口、`fused_moe` 里的分发（3.3 节）。FlashKDA 在 gfx942 上的配置、分段门槛和 Triton 路径的 kernel 内快照（10.2 节）。DSA prefill 稀疏注意力的 FlyDSL kernel（13.2 节）；`fused_moe` 接收调用方量化好的输入（13.3 节） |
 | [pyhip](https://github.com/Richardyu114/pyhip) | 分支 `kimi-k31-pro-gfx942`，基于 `tingqli/pyhip` `xiaomi-355-opt` 的 `05142fb` | 它的 `a8w4` MoE kernel 支持本模型的分片宽度（3.3 节）。由 AITER 作为依赖安装，和 FlyDSL 一样 |
 
 第 3 到 8 节的 kernel 数字都是 2026-12-07 到 2026-12-10 在一台空闲节点的一张 MI325X 上
@@ -24,6 +24,8 @@ MoE 的按行分片这两项的对照是 2026-12-15 测的，5.5 和 7.2 节各�
 2026-12-15 的一次诊断：同一个 kernel 在 server 里比单独跑慢，原因是功耗上限下的降频和负载的
 轻重交替；第 3 到 8 节和第 11 节里单独跑 kernel 得到的绝对值都要带着它读。
 第 12 节是相对 `22df28ea35` 的总结：做了哪些优化、每一项单独的收益，以及 36 组逐格的对比。
+第 13 节是之后加的四项 prefill 优化：做法、和参考实现的差别、消融、GPQA 和检查，2026-12-21 和
+12-22 测的。
 
 这些数字是什么、不是什么：
 
@@ -43,7 +45,7 @@ MoE 的按行分片这两项的对照是 2026-12-15 测的，5.5 和 7.2 节各�
 | `check_moe_layer.py` | 3.7 节：SGLang 的路由专家层对照 torch 参考实现 |
 | `test_aiter_moe_k31.py` | `check_moe_layer.py` 用它的参考实现；单独运行时，它把 SGLang 的权重准备抄在脚本里，直接调用 `aiter.fused_moe` |
 | `bench_mqa_logits.py` | 5.1 节：indexer 打分的两个 kernel |
-| `bench_sparse_mla.py` | 5.3、5.4 节：稀疏注意力，SGLang 的 Triton kernel 对照 AITER 的 Gluon kernel |
+| `bench_sparse_mla.py` | 5.3、5.4、13.2 节：稀疏注意力，SGLang 的 Triton kernel 对照 AITER 的 Gluon kernel 和 FlyDSL kernel |
 | `bench_gemm_cold.py` | 第 6 节：冷权重上的 BF16 GEMM 计时 |
 | `check_gemm_graph.py` | 第 6 节：BF16 GEMM 的 kernel 行在 CUDA graph 重放下的检查 |
 | `bench_colsplit_tail.py` | 7.1 节：latent 上投影不拆和按列拆分的尾段 |
@@ -122,8 +124,9 @@ router 和 latent 下投影的行在每个 rank 上都是完整的。
 
 这张表是每次调用少于 2048 个 token 时的流程。2048 到 4095 个 token 的调用，最后
 三行变成两次 all-reduce、中间夹着上投影，每个 rank 只算上投影八分之一的列。4096 个
-token 及以上的调用，“输入”那一行和最后三行只在本 rank 八分之一的行上算，all-reduce
-换成 reduce-scatter 和 all-gather。两者都在第 7 节，那里有各种流程的图。
+token 及以上的调用，“输入”那一行、前置 GEMM 里 router 和 latent 下投影的行、路由，以及最后
+三行都只在本 rank 八分之一的行上算，all-reduce 换成 reduce-scatter 和 all-gather。两者都在第 7 节，
+那里有各种流程的图。
 
 ### 哪些被量化
 
@@ -164,7 +167,7 @@ FlashKDA 是 `_flash_kda_prepare_kernel`、`_flash_kda_segment_kernel` 和
 | Indexer 打分，仅当缓存 token 超过 2048 个 | query `[T, 1536]` 到 `[T, 4096]`，32 个 head x 128，量化成 FP8；head 权重 `[T, 7168]` 到 `[T, 32]`；logits `[T, cached tokens]` | hipBLASLt 两次；TileLang `act_quant_kernel`；`aiter::cp_gather_indexer_k_quant_cache_kernel`；FlyDSL `fp8_mqa_logits_H32_D128_bkv128_mfma_r<R>_w<W>_nocl_flydsl`（5.1 节） | 8 个 token 以内用 AITER opus，以及 `aiter::wv_splitk_small_fp16_bf16_kernel`；TileLang `act_quant_kernel`；Triton `_gluon_deepgemm_fp8_paged_mqa_logits_preshuffle` |
 | Top-k | 得分最高的 2048 个位置，以 cache 下标表示，`[T, 2048]` | `sgl::dsa_topk::coop_topk_kernel` | decode graph 下的 `coop_mb_hist0`、`coop_mb_hist1`、`coop_mb_scatter`、`coop_mb_refine` |
 | q absorb、KV 存储 | `[12, T, 128]` 与 `[12, 128, 512]` 的 `bmm`；新的 KV 行以 FP8 写入 | hipBLASLt；Triton `set_mla_kv_buffer_fp8_quant_kernel` | 相同 |
-| 稀疏 MLA 注意力 | 每个 token 最多关注 2048 个缓存位置 | 每次调用超过 304 个 token 时用 Triton `_sparse_mla_fwd_split_dim_kernel`（5.3 节） | Triton `_sparse_mla_split_k_kernel`，然后 `_sparse_mla_reduce_kernel` |
+| 稀疏 MLA 注意力 | 每个 token 最多关注 2048 个缓存位置 | AITER FlyDSL `sparse_mla_fp8raw_gfx942_h12_flydsl`（13.2 节）；关掉它的开关时，每次调用超过 304 个 token 用 Triton `_sparse_mla_fwd_split_dim_kernel`（5.3 节） | Triton `_sparse_mla_split_k_kernel`，然后 `_sparse_mla_reduce_kernel` |
 | v absorb | `[12, T, 512]` 与 `[12, 512, 128]` 的 `bmm` | hipBLASLt | hipBLASLt |
 | 输出门和投影 | 门 `[T, 7168]` 到 `[T, 1536]`；投影 `[T, 1536]` 到 `[T, 7168]`，然后 all-reduce | hipBLASLt；`sglang::mla_output_gate_kernel`；hipBLASLt | 相同 |
 
@@ -876,6 +879,9 @@ decode 的打分没有动，仍然是第 2 节表里的 Triton kernel。
 
 ### 5.3 Prefill 的稀疏注意力：保留 SGLang 的 Triton kernel
 
+（2026-12-22：prefill 现在走 AITER 里新加的 FlyDSL kernel，见 13.2 节。本节是换之前的状态；
+关掉它的开关，或者它不接的调用，仍然走这里的 Triton kernel。）
+
 12 个 head 时一次调用走哪个 kernel，来自 `triton_sparse_mla_fwd`：
 
 | 调用里的 token 数 | Kernel |
@@ -1182,6 +1188,63 @@ slot 在 16 MiB 以上，所以执行的是 RCCL 的 all-gather；slot 不到 2 
 （平台条件里只有 CUDA 和 gfx950，2026-12-16 查的），所以上游没有 gfx942 的汇集可以对照；
 `all_gatherv` 是上游在 CUDA 上的做法。2026-12-16 定下来保持这条路径，两者在 TP8 部署下的
 差别汇在下面的“TP8 部署下和 `all_gatherv` 的差别”里。
+
+**汇集换回 `all_gatherv`（2026-12-22）。** 这一轮把 gfx942 的汇集改回了分支最初的
+做法：`dsa_indexer.py` 里三处判断从 `_use_aiter_tp_split`（gfx950 或 gfx942）改回
+`_use_aiter_gfx95`，gfx942 落到 `group.all_gatherv(dst, sizes=rows_per_rank, output=...)`。
+gfx950 的路径没有动。下面这一节里写“现在的”等宽 slot 的地方，说的是 12-14 到这次改动之间
+的状态。两种做法的对照：
+
+<details>
+<summary>流程图：indexer 行拆分之后，各 rank 的 top-k 怎么汇集成完整的表</summary>
+
+`rows_r` 是 rank `r` 负责的行数，各 rank 不相等（一个没有 cache 命中的 prompt，第一个
+16384 行的 chunk 是 5792 / 2399 / 1841 / 1553 / 1367 / 1236 / 1137 / 1059 行）；一行是
+2048 个 int32，8 KB。
+
+等宽 slot（gfx950 的路径；gfx942 从 12-14 到这次改动之前）：
+
+```text
+ rank r:  topk_r [rows_r, 2048]
+               |
+   pad to slot = the largest rows_r of the 8 ranks
+               |
+        slot_r [slot, 2048]
+               |
+   all-gather, equal slots: 8 x slot rows on the wire
+   (RCCL above 2 MiB a rank, AITER below; first chunk: 8 x 47.5 MB)
+               |
+        buffer [8 x slot, 2048]
+               |
+   torch.cat of the 8 valid pieces: drops the padding
+               |
+        topk [T, 2048]
+```
+
+`all_gatherv`（这次改动；分支最初的做法，也是上游在 CUDA 上的做法）：
+
+```text
+ rank r:  topk_r [rows_r, 2048]
+               |
+   all_gatherv(sizes = rows of each rank, output = topk):
+   8 broadcasts, each rank's rows go straight to their place
+   (first chunk: 16384 rows, 134 MB on the wire)
+               |
+        topk [T, 2048]
+```
+
+</details>
+
+| | 等宽 slot | `all_gatherv` |
+|:---|:---|:---|
+| 传多少（第一个 16384 行的 chunk） | 8 x 47.5 MB，每个 rank 按行数最多的补齐 | 134 MB，各 rank 实际的行 |
+| 汇集之后 | `torch.cat` 去掉补齐的行 | 直接写进结果，没有拷贝 |
+| 每次汇集（12-14 的 trace，192 次的平均） | 876 us，加 `torch.cat` 61 us | 572 us |
+| 需要 | AITER 或 RCCL 的 all-gather | PyNCCL（TP8 部署里 attention-TP 组就是 TP 组，一直可用） |
+
+一个 16384 行的 batch 有 24 个 DSA 层，合计少约 8.8 ms，是 batch 时间的 0.6%；端到端的读数
+在 13.4 节。下面“gfx950 为什么用等宽的 slot”里列的几种部署（没有 PyNCCL 的子组）不在我们
+的 TP8 配置里；prefill CP 在选哪种汇集之前就返回，这个改动不碰它。
 
 **gfx950 为什么用等宽的 slot，而不用 `all_gatherv`。** 上游的 PR 说明里没有写，下面是从代码
 读出来的：
@@ -2490,7 +2553,136 @@ hook 来回开关，hook 不在仓库里：
 `kimi_k3_amd/moe.py` 的其他路径仍然只在 gfx950 上：按行分片上面的两个开关
 （`SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_ROUTED_FRONT`、
 `SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_STREAM`，8.3 节）、融合的 latent 尾段，以及经由
-AITER 调优表的合并 GEMM。
+AITER 调优表的合并 GEMM。（2026-12-22：两个开关已经带到 gfx942，见 7.3 节。）
+
+### 7.3 按行分片进阶：MoE 的前段也按行算，输出留在本行（4096 个 token 及以上；2026-12-22）
+
+7.2 节的按行分片里还有两处在全部 `T` 行上：前置 GEMM 里 router 和 latent 下投影的
+4480 行，以及每层输出的 all-gather。8.3 节分析过上游在 gfx950 上建在按行分片之上的
+两个开关。现在 gfx942 也走得到它们，启动脚本默认打开（设成 0 就回到 7.2 节的流程）：
+
+| 开关 | 在 gfx942 上做什么 |
+|:---|:---|
+| `SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_ROUTED_FRONT=1` | Router、latent 下投影、top-k 和专家输入的量化只在本 rank 的 `T/8` 行上算。量化后的专家输入、每行的 scale 和 top-k 拼成一个张量，一次 all-gather 回全部行；共享专家读 all-gather 回来的 norm 过的输入 |
+| `SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_STREAM=1` | MoE 的输出留在本 rank 的行上，不做最后那次 all-gather。下一层注意力之前的读取也在这些行上做，读出的输入再 all-gather 回全部行 |
+
+和 gfx950 上的做法（8.3 节的图）相比，流程相同，实现上有两处不同，都因为 gfx942 的
+路由专家走的是 AITER 的 `fused_moe`，不是 SGLang 自己的 gfx950 kernel：
+
+- **量化。** gfx950 用 SGLang 的 `quant_mxfp8`。gfx942 用 AITER 新加的入口
+  `aiter.fused_moe.moe_input_quantizer`：它返回 pyhip 专家用的行量化，一行量化成 3584 个
+  FP8 值加一个 FP32 的 scale，和这一行旁边有哪些行无关，所以先量化再汇集和先汇集再量化
+  逐位相同。AITER 的专家入口接受这样量化好的输入（13.3 节）。拿不到这个入口时（AITER 里
+  没有它，或者专家不走 pyhip），汇集的是 BF16 的输入，流程其余部分不变。
+- **专家。** 汇集回来的行经 MoE runner 交给专家（`_forward_routed_gathered` 里的
+  `self.experts(...)`，量化好的输入用 `GatheredFp8RowScale` 标出），不直接调 kernel。
+
+流程图在下面，默认折叠，是 TP8 的一个 rank 上、一次 4096 个 token 及以上的调用，两个
+开关都打开；不带开关的图在 7.2 节。
+
+<details>
+<summary>流程图：gfx942 上按行分片进阶的 MoE 层，每次调用 4096 个 token 及以上</summary>
+
+图里的名字和 7.2 节的图相同：`T` 是这次调用的 token 数，补齐到 8 的倍数；带 `_r`
+的是本 rank 那 `T/8` 行上的完整值，`_part` 是全部 `T` 行上本 rank 的部分和。
+
+```text
+               attention output: o_proj partial sum [T,7168]
+                                     |
+                              reduce-scatter
+                                     |
+    residual add, attention-residual aggregation, RMSNorm: on T/8 rows
+                                     |
+           +-------------------------+---------------------------+
+           |                                                     |
+    x_r [T/8,7168]                                     residual_r [T/8,7168]
+           |                                                     |
+           +---------------------------+                         |
+           |                           |                         |
+      all-gather        GEMM W_front[1536:] [4480,7168]          |
+     (side stream)    (router + latent rows, on T/8 rows)        |
+           |                           |                         |
+      x [T,7168]    logits [T/8,896], latent_in [T/8,3584]       |
+           |                           |                         |
+           |          top-16; AITER's row quantizer:             |
+           |     fp8 rows [T/8,3584] + one fp32 scale a row      |
+           |                           |                         |
+           |    pack [fp8 rows | scale | top-k ids, weights]     |
+           |         3716 bytes a row, one all-gather            |
+           |            (side stream, behind x)                  |
+           |                           |                         |
+   GEMM [1536,7168]          routed experts, W4A8                |
+    SiTU(gate) * up       (AITER: pyhip kernels read the         |
+    GEMM [7168,768]        fp8 rows and scales; all T rows)      |
+     (all T rows)                      |                         |
+           |                           |                         |
+ shared_part [T,7168]        latent_part [T,3584]                |
+           |                           |                         |
+    reduce-scatter              reduce-scatter                   |
+     (side stream)               (side stream)                   |
+           |                           |                         |
+  shared_r [T/8,7168]         latent_r [T/8,3584]                |
+           |                           |                         |
+           |                        RMSNorm                      |
+           |                           |                         |
+           |                 GEMM W_up [7168,3584]               |
+           |              (full weight, on T/8 rows)             |
+           |                           |                         |
+           |                  routed_r [T/8,7168]                |
+           |                           |                         |
+           +-------------+-------------+-------------------------+
+                         |
+       out_r = routed_r + shared_r + residual_r   [T/8,7168]
+                         |
+        left on this rank's rows: no all-gather
+                         |
+   next layer, before attention: aggregation and RMSNorm on T/8 rows,
+   then an all-gather of what was read: attention input [T,7168]
+```
+
+</details>
+
+三种流程里每个步骤在多少行上算（少于 4096 个 token 的调用见 7.1 节）：
+
+| 步骤 | 不拆（少于 2048） | 按行分片（7.2） | 按行分片进阶（本节） |
+|:---|:---|:---|:---|
+| 注意力之前的读取：attention-residual 聚合、RMSNorm | `T` | `T` | `T/8` |
+| MoE 之前的读取：残差相加、attention-residual 聚合、RMSNorm | `T` | `T/8` | `T/8` |
+| 前置 GEMM 里共享专家的 1536 行 | `T` | `T` | `T` |
+| 前置 GEMM 里 router 和 latent 下投影的 4480 行 | `T` | `T` | `T/8` |
+| Top-k，专家输入的量化 | `T` | `T` | `T/8` |
+| 共享专家，路由专家 | `T` | `T` | `T` |
+| Latent 的 RMSNorm 和上投影，上投影、共享、残差相加 | `T` | `T/8` | `T/8` |
+
+一层里的 collective，括号里是一个 16384 个 token 的 chunk 时的大小：
+
+| | 按行分片（7.2） | 按行分片进阶（本节） |
+|:---|:---|:---|
+| 注意力的输入 | 没有 | all-gather，每个 rank 送出 `[T/8, 7168]`（29 MB） |
+| 注意力输出 `[T, 7168]`（235 MB） | reduce-scatter | reduce-scatter |
+| MoE 的输入 | all-gather，每个 rank 送出 `[T/8, 7168]`（29 MB） | 同左，在侧流上；另加一次打包的 all-gather：FP8 的专家输入、scale 和 top-k，每个 rank 7.6 MB（不预量化时是 BF16 的输入，14.9 MB） |
+| Latent 部分和 `[T, 3584]`（117 MB） | reduce-scatter | reduce-scatter，在侧流上 |
+| 共享部分和 `[T, 7168]`（235 MB） | reduce-scatter | reduce-scatter，在侧流上，路由专家同时在算 |
+| MoE 的输出 | all-gather，每个 rank 送出 `[T/8, 7168]`（29 MB） | 没有：输出留在本 rank 的行上 |
+| 合计 | 3 次 reduce-scatter，2 次 all-gather | 3 次 reduce-scatter，3 次 all-gather |
+
+- 打包的一行是 3584 个 FP8、4 字节的 scale、16 个 int32 的专家号和 16 个 FP32 的权重，
+  共 3716 字节；汇集按字节对传（当成 BF16）。
+- **侧流（side stream）。** 图里标了侧流的四次 collective 发在同一个设备的第二条 stream 上，
+  主流不等它发完就接着算。这是上游 gfx950 的写法，gfx942 照用；只在 eager 的 batch 里，图捕获
+  时就地执行。7.2 节的流程没有侧流。
+  - 按代码，和计算同时进行的是两处：`x` 的 all-gather 和 `T/8` 行上的前置 GEMM、top-k、量化
+    同时；共享部分和的 reduce-scatter 和路由专家同时。打包的 all-gather 和 latent 的
+    reduce-scatter 发出之后，主流下一步就要用它们的结果，是在等。
+  - 实测这种重叠在 gfx942 上省得很少。RCCL 的 collective 本身是 GPU 上的 kernel，和大的 GEMM
+    同时跑基本是分时的：2026-12-16 的 trace 里 collective 的时间只有 28% 和别的 kernel 重叠；
+    12-18 试过把打包的 all-gather 也叠到共享专家的 GEMM 上，两者各自慢了一倍，一个 16384 个
+    token 的 batch 是 1310 ms 对 1312 ms，没有变。
+  - 所以本节的收益来自前段只算 `T/8` 行、少一次输出的 all-gather 和汇集的字节减半，不是来自
+    通信和计算的重叠。
+- `T` 不是 8 的倍数时和 7.2 节一样补齐，补的行是零。
+- 端到端的收益和检查在 13.4 节。只在 MI325X 上测过；MI300X 和 MI308X 走同一条代码路径，
+  没有测。
 
 ## 8. 长 prefill 加起来是多少，以及还有哪些未决事项
 
@@ -2634,6 +2826,9 @@ trace，和 3 到 7 个请求在跑时的 decode 步耗时（trace 里是 1 到 
   440,960 个 token，只够 3 个 128K 的请求。
 
 ### 8.3 后续可以优化的点：按行分片上面的两个开关
+
+（2026-12-22：这两个开关已经带到 gfx942，做法在 7.3 节，实测在 13.4 节。本节是
+当时读代码做的分析和估计，留作记录。）
 
 7.2 节的按行分片把 MoE 前后的逐元素步骤和上投影放到了本 rank 的 `T/8` 行上。前置
 GEMM 里 router 和 latent 下投影的 4480 行仍然在全部 `T` 行上算，每一层的输出也还
@@ -4550,6 +4745,317 @@ FlyDSL 的状态扫描”估它的下界，和 FlashKDA 经适配层的时间比
   显式的 `--mamba-ssm-dtype float32`，不改变默认配置下跑的 kernel。提交之后的代码没有重测
   36 组，只做过一次热缓存的启动和冒烟。
 - 逐格的变化是拿两个提交的指南里的表算的，脚本不在仓库里。
+
+## 13. 四项 prefill 优化：MoE 行分片进阶、预量化后再汇集、indexer 的汇集、稀疏注意力的新 kernel（2026-12-22）
+
+第 12 节的总结到 sglang `989be0e4db` 和 AITER `58f04bc524` 为止，下面叫“基线”。本节是在它们
+之上加的四项，都只动 prefill，decode 的一步不变。对基线的合计：0% 缓存的总吞吐在 32K 输入上
++7.6%、128K 输入上 +12.4%（13.4 节）；GPQA-Diamond 186 / 198（13.5 节）。
+
+### 13.1 改了什么
+
+| 改动 | 文件 | 开关 | 细节在 |
+|:---|:---|:---|:---|
+| MoE 行分片进阶：前段按行算，输出留在本行 | sglang：`kimi_k3_amd/moe.py`、`kimi_k3.py`、`layer_boundary/residual/attn_bank.py`、`attn_bank_hip.py`、`environ.py`、启动脚本 | `SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_ROUTED_FRONT`、`SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_STREAM`，启动脚本默认设成 1 | 7.3 节 |
+| 路由专家的输入预量化后再汇集 | AITER：`fused_moe.py`、`ops/pyhip/moe_a8w4.py`；sglang：`kimi_k3_amd/moe.py`、`moe_runner/aiter.py`、`token_dispatcher/standard.py`、`fused_moe_triton/layer.py` | 没有单独的开关，在行分片的前段里 | 13.3 节 |
+| Indexer 的汇集换回 `all_gatherv` | sglang：`layers/attention/dsa/dsa_indexer.py` | 没有 | 5.5 节 |
+| Prefill 稀疏注意力的 FlyDSL kernel | AITER：`ops/flydsl/kernels/sparse_mla_fp8raw_gfx942.py`、`ops/flydsl/sparse_mla_fp8raw.py`；sglang：`kernels/ops/attention/dsa/sparse_mla_prefill_gfx942.py`、`layers/attention/dsa_backend.py`、`environ.py`、启动脚本 | `SGLANG_USE_AITER_FLYDSL_SPARSE_MLA_PREFILL`，SGLang 默认关，启动脚本默认设成 1；条件不满足的调用留在 Triton | 13.2 节 |
+
+测试：sglang 的 `test/registered/unit/layers/moe/test_aiter_runner.py` 和
+`test/registered/kernels/ops/attention/test_triton_sparse_mla_hip.py`；AITER 的
+`op_tests/test_pyhip_moe_a8w4_gfx942.py` 和 `op_tests/test_flydsl_sparse_mla_fp8raw.py`。
+`utils/bench_sparse_mla.py` 多了一列新 kernel。
+
+### 13.2 Prefill 的稀疏注意力：AITER 里新加的 FlyDSL kernel
+
+**为什么换。** 5.3 节的 Triton kernel 一个 workgroup 只有一个 wave，一个 CU 的 4 个 SIMD 只用
+到 1 个；一行要取 2048 x 576 字节的 key，时间主要花在取数上；它的几个特化还会在计时阶段
+现编（9.10 节）。
+
+**怎么算。** `aiter/ops/flydsl/kernels/sparse_mla_fp8raw_gfx942.py`，一个 query 行一个 4 个 wave
+的 workgroup：
+
+- 一行的索引表每 128 个 key 一步，4 个 wave 各管 32 个；key 直接取进寄存器，比计算早一步，
+  计算藏在取数后面。
+- QK 和 PV 都是 FP8 的 16x16x32 MFMA；PV 需要的转置用一条 one-hot 的 MFMA 做。
+- 索引小于 0 的项不参与；一行没有有效的 key 时输出 0。
+- 12 个 head 的版本在 `preload` 时编好并跑一遍 AITER 的自检，计时阶段不再现编。
+
+**怎么接。** SGLang 只通过 AITER 调它：
+
+- AITER 的封装 `aiter/ops/flydsl/sparse_mla_fp8raw.py` 给出三个入口：
+  `flydsl_sparse_mla_fp8raw_supported`（这次调用接不接，只看形状和类型）、`_fwd`、`_warmup`。
+- SGLang 一侧是 `sparse_mla_prefill_gfx942.py`。`dsa_backend.py` 在 backend 初始化时预热，
+  prefill 的调用先问 `supports_sparse_mla_prefill_gfx942`，不接的落回 `triton_sparse_mla_fwd`，
+  日志里记一次。
+- 开关是 `SGLANG_USE_AITER_FLYDSL_SPARSE_MLA_PREFILL`：SGLang 默认关，启动脚本默认设成 1，启动前
+  设成 0 就走 Triton。
+- 开了之后走它的条件：gfx942、DSA 的 prefill 实现是 `triton`、`SGLANG_USE_AITER=1`、KV 是 FP8、
+  不开 attention DCP。最多 16 个 head。
+- 它挂在 `triton` 这个 prefill 实现下面，和上游把 gfx950 的 HIP kernel 放在 `triton_sparse_mla_fwd`
+  里分发是同一个做法。`--dsa-prefill-backend aiter` 现在指的是汇编的 `mla_decode_fwd` 那条路径
+  （5.6 节）；以后可以改成由它直接指定这个 kernel，代码里留了注释。
+- Decode 不变，仍是 5.4 节的 Triton split-K kernel。
+
+**来源，以及和参考 PR、Triton 的差别。** kernel 是参考 `ROCm/aiter#9550` 的 gfx942 kernel 写的
+（FlyDSL，未合并）：FlyDSL 的辅助函数来自它，计算的组织方式是新的。数值上的做法不跟那个 PR，跟
+SGLang 的 Triton kernel，因为两者读的是同一份 KV。gfx942 上 SGLang 默认把 KV 全量化：latent 和
+rope 都直接转成 e4m3fnuz，scale 为 1；`#9550` 读的是带 scale 的 `fp8_ds_mla` 行。
+
+| | `#9550` 的 gfx942 kernel | SGLang 的 Triton kernel | 新的 FlyDSL kernel |
+|:---|:---|:---|:---|
+| KV 行 | 656 字节：FP8 的 latent、4 个 FP32 的 scale、BF16 的 rope | 576 字节：latent 和 rope 都是 FP8，没有 scale | 同 Triton |
+| q 的量化 | 每行每个 head 一个 2 的幂的 scale，把绝对值最大的 q 放到 [64, 128)；latent 部分是 FP8 的高位加 FP8 的残差，rope 部分是 BF16 | 逐个元素直接转 FP8，scale 为 1 | 同 Triton |
+| softmax 的权重 | 乘上 V 的 scale，FP16 | 乘 240，FP8 | 同 Triton |
+| 最大值 m 的范围 | 每 64 个 key 更新一次，4 个 wave 共用 | 每 64 个 key 更新一次，一行共用 | 4 个 wave 各有自己的 m，每 128 个 key 里各管 32 个，行末对齐后相加 |
+
+**q 的量化换过一次。** 第一版照 `#9550` 给每行每个 head 一个 2 的幂的 scale（没有残差那一份），后来
+改成和 Triton 一样直接转。FP8 是浮点格式，乘 2 的幂只改指数，只要不溢出、不下溢，舍入的结果相同；
+K3.1 的 q 的 RMS 是 1.06、最大 14.7，小于 2^-6 的只占 1.8%。所以两种做法在真实数据上的误差相同，
+速度也相同：
+
+| 输出对精确 BF16 注意力的相对误差（一个 10784 个 token 的请求，24 个 DSA 层各 256 行） | 全部 | 最差的一层 |
+|:---|---:|---:|
+| Triton | 4.01e-2 | 1.12e-1 |
+| FlyDSL 第一版，按 head 的 scale | 3.99e-2 | 1.12e-1 |
+| FlyDSL 现在，直接转 | 3.99e-2 | 1.12e-1 |
+
+超出 ±240 的 q 两边都按 240 算，实现不同：Triton 编出来的 kernel 置了 MODE 寄存器的 FP16_OVFL 位，
+转换指令自己饱和；FlyDSL 的 kernel 不置这一位，同一条指令会给出 NaN，所以先把 q 钳到 ±240。
+
+**和 Triton 逐步对照。** 读 KV、转 q、算分数、权重转 FP8、分母、累加、输出，每一步都相同；不同的
+只有上表最后一行，m 的范围：
+
+- 2048 个 key 分批算 softmax，每批先减去到目前为止的最大分数 m，权重是 P = 2^(S - m)，乘 240 之后
+  转 FP8。FP8 在 128 到 240 之间的间隔是 16，减的 m 不同，舍入到的值就不同。
+- 例：一行只有两个有效的 key，权重 1 和 0.75，在第 0 位和第 32 位。Triton 里它们共用 m，第二个是
+  0.75 x 240 = 180，舍入成 176，也就是 0.733；FlyDSL 里第二个在另一个 wave，自己就是最大值，240
+  不用舍入，行末再用 FP32 乘 0.75。换一组数也可能是 Triton 更准。
+- 所以两者不逐位相同，但没有方向一致的偏差：一遍完整的 GPQA 里每一次 prefill（29568 次调用）都在
+  同样的输入上再跑一次 Triton，两者的相对差中位数 6.6e-3、最大 1.3e-2，增益是 1 + 3.8e-5。
+- 用模拟验证过没有别的差别：按两个 kernel 各自的步骤写 FP64 的模拟，只在 q、KV、P 转 FP8 这三处
+  舍入，再和 kernel 的真实输出比（自写脚本，2026-12-22）：
+
+  | 真实数据 | 和自己的模拟是同一个 BF16 值的比例 | FlyDSL 对“权重不舍入”的误差 | Triton 对“权重不舍入”的误差 | 两者之间 |
+  |:---|:---|---:|---:|---:|
+  | 12 道 GPQA 题，24 个 DSA 层的每一行 | 两个 kernel 都在 99.9% 以上 | 4.7e-3 | 5.5e-3 | 4.2e-3 |
+  | 一个 131K token 的请求，一次 16384 行的调用里抽 512 行 | 同上 | 4.5e-3 | 5.6e-3 | 5.5e-3 |
+
+- 这个差别比 FP8 本身带来的小得多：KV 和 q 转 FP8 让输出对精确 BF16 注意力差约 4e-2，两个 kernel
+  都一样。
+
+**耗时。** 单卡，`utils/bench_sparse_mla.py`，12 个 head，top-k 2048，合成数据，新的空缓存（us）：
+
+| 一次调用的 token 数 | 新 kernel | Triton |
+|---:|---:|---:|
+| 8 | 43.5 | 25.7 |
+| 64 | 44.8 | 60.4 |
+| 152 | 47.8 | 118.8 |
+| 256 | 76.0 | 355.9 |
+| 304 | 89.3 | 358.0 |
+| 1024 | 302.0 | 356.7 |
+| 4096 | 1116.2 | 1292.0 |
+| 16384 | 4221.7 | 4647.9 |
+
+- 16384 行上这张表不代表 server 里的差距：合成的索引是均匀随机的，取数比真实的 top-k 更散；表里
+  Triton 的自动调优选到 1 个 warp，而 server 按启动预热那个 356 行的请求选，跑的是更慢的 2 个 warp
+  （5.3 节）。
+- Server 的 trace（真实数据，rank 0，16384 行的调用各 120 次，中位）：Triton 2 个 warp 三次启动是 4843
+  到 4883 us，新 kernel 两次启动是 2874 和 2882 us，少 41%（trace 是 q 改成直接转之前录的；改动前后
+  一个 batch 的用时相同）。Triton 固定成 1 个 warp 是 3563 us，新 kernel 比它快 19%。
+- 64 个 token 以下新 kernel 更慢。prefill 的调用很少这么小，没有按大小分流。
+- DSA 只有 24 层，稀疏注意力在一个 16384 个 token 的 batch 里占的比例小（换之前 7.7%），所以 kernel
+  快 41%，整个 batch 快约 3%（13.4 节）。
+
+### 13.3 路由专家的输入：预量化后再汇集
+
+7.3 节的前段在本 rank 的 `T/8` 行上算出 latent 下投影的输出，它要汇集回全部 `T` 行给路由
+专家。专家的 kernel 本来就要把输入量化成 FP8，所以在汇集之前量化：
+
+| | 汇集 BF16 | 预量化后汇集 |
+|:---|:---|:---|
+| 一行汇集多少 | 3584 个 BF16 加 top-k，7296 字节 | 3584 个 FP8、一个 FP32 的 scale 加 top-k，3716 字节 |
+| 量化在哪做 | 专家的 kernel 之前，全部 `T` 行，每个 rank 都做一遍 | 汇集之前，本 rank 的 `T/8` 行 |
+| 一个 16384 个 token 的 chunk，每个 rank 送出 | 14.9 MB | 7.6 MB |
+
+- **AITER 一侧。** `aiter.fused_moe.moe_input_quantizer(w1, w2, w1_scale, w2_scale)` 返回这组
+  专家的行量化函数；`fused_moe` 不接受预量化输入的配置返回 `None`。现在接的是
+  `AITER_USE_PYHIP_A8W4_MOE=1` 下的 gfx942 W4A8 专家：行量化从 pyhip 的调用里提到了 AITER
+  （`ops/pyhip/moe_a8w4.py` 的 `quantize_rows`），量化好的 FP8 行和 scale 作为
+  `hidden_states` 和 `a1_scale` 交给 `fused_moe`，pyhip 的 kernel 直接读它们。
+- **SGLang 一侧。** `_aiter_row_quantizer` 取这个函数；量化好的行经
+  `GatheredFp8RowScale` 一路带到 `moe_runner/aiter.py`，在那里变成 `a1_scale`。
+- **数值。** 一行的量化只看这一行，所以在 `T/8` 行上量化再汇集，和汇集之后在 `T` 行上量化，
+  结果逐位相同。AITER 的 op 测试里预量化的调用和 BF16 的调用误差都是 0，分 8 段量化和整体
+  量化逐位相同。
+- **耗时**（2026-12-18，诊断 server，暖缓存，官方 `run_profile.sh` 的 trace）：一个 16384 行
+  的 batch 从 1311 ms 到 1288 ms（-1.7%）；每层那次打包的汇集从 489 us 到 309 us；行量化从
+  155 us（16384 行）到约 19 us（2048 行）。
+
+### 13.4 端到端：四项的消融
+
+**怎么测的。** 做法和 10.6 节相同，每次都是干净环境的首次启动：清掉安装产物和所有
+kernel/JIT 缓存 → 按评测指南第 2 节重装 → 冷启动 → 官方 `run_perf.sh` 的四组是 server 收到的
+第一批请求 → 冒烟 → `check_prefill_decode.py` → 两份 40K 的 logprob → 停。四组是 32K 和 128K 的
+输入、1K 的输出、0% 和 90% 的缓存命中，每组 64 个请求、并发 8。2026-12-21 测的；之后代码里只加了
+新 kernel 的开关和注释。
+
+- 基线没有重跑：就是 10.6 节的“全开”（12-14）。12-16 在提交之后的代码上又从干净环境跑过一次，和它的
+  总吞吐相差 0.2% 以内，一个 16384 个 token 的 batch 是 1943 / 1985 ms 对 1945 / 1985 ms。
+- 每次只关一项的四次：MoE 行分片进阶是把两个开关设成 0（预量化在它的前段里，跟着不走）；其余三项
+  当时没有开关，用不交付的改动：新 kernel 和 `all_gatherv` 是让对应的文件回到基线，预量化是让行量化
+  函数返回 `None`，前段按 BF16 汇集。
+
+**`run_perf.sh` 报的数。** 每格是 TTFT 平均 / P90（s），TPOT 平均 / P90（ms），总 tok/s：
+
+| | 32K / 1K / 0% | 32K / 1K / 90% | 128K / 1K / 0% | 128K / 1K / 90% |
+|:---|:---|:---|:---|:---|
+| 基线（10.6 节的全开） | 6.95 / 7.66，44.3 / 46.4，5150.0 | 1.41 / 2.85，27.6 / 28.3，9104.9 | 24.12 / 27.81，106.7 / 115.1，7855.0 | 2.48 / 4.09，34.6 / 35.4，27772.0 |
+| 四项全开 | 6.07 / 6.58，41.6 / 43.3，5540.7 | 1.30 / 2.60，27.5 / 28.3，9151.3 | 21.27 / 23.39，94.1 / 99.8，8897.1 | 2.24 / 3.74，33.6 / 34.2，28766.8 |
+| 关 MoE 行分片进阶 | 6.86 / 7.88，43.6 / 45.8，5235.7 | 1.30 / 2.72，27.6 / 28.5，9127.8 | 23.23 / 26.02，102.6 / 109.1，8162.2 | 2.45 / 4.16，34.4 / 35.1，27973.1 |
+| 关预量化 | 6.15 / 6.68，41.8 / 43.6，5501.8 | 1.27 / 2.66，27.5 / 28.4，9164.5 | 21.46 / 23.77，95.2 / 101.1，8798.4 | 2.25 / 3.86，33.6 / 34.2，28743.2 |
+| 关新 kernel | 6.56 / 9.52，43.4 / 47.8，5285.3 | 1.29 / 2.71，27.6 / 28.6，9116.6 | 21.92 / 24.35，97.1 / 103.1，8630.0 | 2.31 / 4.04，33.7 / 34.4，28587.9 |
+| 关 `all_gatherv` | 6.11 / 6.62，41.7 / 43.4，5524.9 | 1.26 / 2.59，27.6 / 28.6，9142.2 | 21.19 / 23.57，94.6 / 100.4，8860.1 | 2.23 / 3.80，33.5 / 34.2，28803.0 |
+
+计时阶段里现编的停顿（读法见 10.6 节）：基线的 128K / 1K / 0% 里两次共 8.7 s，32K / 1K / 90% 里
+一次 4.0 s；关新 kernel 的 32K / 1K / 0% 里两次共 8.0 s；其余四次一次都没有。下面用不随停顿
+变的读数。
+
+**每一项的收益**（四项全开相对于只关这一项）。总吞吐，扣掉停顿；和脚本报的不同时，括号里是
+脚本报的：
+
+| 优化 | 32K / 1K / 0% | 32K / 1K / 90% | 128K / 1K / 0% | 128K / 1K / 90% |
+|:---|:---|:---|:---|:---|
+| MoE 行分片进阶（含预量化） | +5.8% | +0.3% | +9.0% | +2.8% |
+| 其中：预量化 | +0.7% | -0.1% | +1.1% | +0.1% |
+| 新 kernel | +2.8%（+4.8%） | +0.4% | +3.1% | +0.6% |
+| `all_gatherv` | +0.3% | +0.1% | +0.4% | -0.1% |
+| 四项合计（对基线） | +7.6% | -1.2%（+0.5%） | +12.4%（+13.3%） | +3.6% |
+
+TTFT 中位。32K / 1K / 90% 不列，理由见 10.6 节：
+
+| 优化 | 32K / 1K / 0% | 128K / 1K / 0% | 128K / 1K / 90% |
+|:---|---:|---:|---:|
+| MoE 行分片进阶（含预量化） | -9.5% | -8.6% | -9.0% |
+| 其中：预量化 | -1.3% | -1.2% | -0.5% |
+| 新 kernel | -3.7% | -3.1% | -2.7% |
+| `all_gatherv` | -0.6% | +0.1% | -0.2% |
+| 四项合计（对基线） | -12.6% | -11.5% | -11.2% |
+| 四项全开，s | 4.83 | 15.67 | 1.35 |
+| 基线，s | 5.53 | 17.72 | 1.53 |
+
+TPOT 中位：
+
+| 优化 | 32K / 1K / 0% | 32K / 1K / 90% | 128K / 1K / 0% | 128K / 1K / 90% |
+|:---|---:|---:|---:|---:|
+| MoE 行分片进阶（含预量化） | -4.7% | -0.1% | -8.4% | -2.6% |
+| 其中：预量化 | -0.6% | +0.2% | -1.2% | -0.2% |
+| 新 kernel | -2.4% | -0.2% | -3.2% | -0.6% |
+| `all_gatherv` | -0.3% | +0.1% | -0.7% | 0.0% |
+| 四项合计（对基线） | -6.5% | 0.0% | -11.3% | -3.3% |
+| 四项全开，ms | 42.6 | 27.7 | 98.6 | 34.1 |
+| 基线，ms | 45.5 | 27.7 | 111.1 | 35.3 |
+
+Decode 的一步（ITL 中位）在六次里都是 25.7 到 25.9 ms（32K）和 26.4 到 26.7 ms（128K），各项的
+变化在 0.2% 以内：四项都只动 prefill。
+
+一个请求的 16384 个 token 的 prefill batch 的用时（server 日志，中位，ms）：
+
+| | 32K / 1K / 0% | 128K / 1K / 0% | 四项全开比它少 |
+|:---|---:|---:|:---|
+| 四项全开 | 1713 | 1761 | |
+| 关 MoE 行分片进阶 | 1877 | 1923 | 164，162 |
+| 关预量化 | 1735 | 1779 | 22，18 |
+| 关新 kernel | 1775 | 1813 | 62，52 |
+| 关 `all_gatherv` | 1731 | 1761 | 18，0 |
+| 基线 | 1945 | 1985 | 232，224 |
+
+怎么读：
+
+- **MoE 行分片进阶是最大的一项**：每个 batch 少约 163 ms（8.6%），其中预量化约 20 ms。它和
+  上下文长度无关，省的是每个 token 在 92 个 MoE 层里的工作量和每层的一次 all-gather。
+- **新 kernel** 每个 batch 少 52 到 62 ms。24 个 DSA 层各一次 16384 行的调用，一次少约 2 ms，
+  和 13.2 节 trace 里的 2.88 ms 对 4.85 ms 对得上。它还去掉了计时阶段的现编：关掉它的那一次里，
+  32K / 1K / 0% 有两次共 8.0 s 的停顿，整个 server 日志里是 79 行；冒烟测试开头的 `/health`
+  正好撞上一次 4.8 s 的现编，超过 10 秒的超时，那一次的冒烟没有跑（之后的
+  `check_prefill_decode.py` 和 logprob 正常）。四项全开的 server 日志里是 0 行。
+- **预量化**的 +0.7% 和 +1.1% 只比两次启动之间的浮动大一点；它在 batch 时间上的 18 到 22 ms 和
+  13.3 节 trace 里的 23 ms 相符。
+- **`all_gatherv` 在端到端上量不出来**：+0.3% 和 +0.4% 在两次启动的浮动里，128K 的 batch 时间
+  没有变。trace 级的数是每个 batch 约 8.8 ms（5.5 节）。
+- **各项相加和合计对得上**：0% 缓存的两组，总吞吐相加是 8.9% 和 12.5%，对基线测到的是 7.6% 和
+  12.4%；batch 时间相加是 244 和 214 ms，测到 232 和 224 ms。
+- 90% 缓存的两组里 prefill 占的比例小：128K / 1K / 90% 合计 +3.6%，32K / 1K / 90% 的 ±1% 在
+  浮动里（基线那次正好有一次停顿）。
+- 两次启动之间的浮动约 0.4%，表里比它小的格子不算数。
+- 启动到就绪：五次是 17 分 36 秒到 19 分 26 秒。
+
+### 13.5 GPQA-Diamond 和输出的检查
+
+官方 `run_gpqa.sh`（EvalScope，32 个并发，reasoning effort max，temperature 1.0，top-p 0.95）。
+**这次提交的代码是 186 / 198，93.9%**（官方分数 94.2%，相当于 186.5 题）：干净环境、冷启动、GPQA 是
+第一批请求，64 分 30 秒，1.32 M 个 token；没有 1 秒以上的现编，每个 prefill batch 都走新 kernel。
+2026-12-09 以来完整的运行（另有一遍带诊断代码的是 185，没有列）：
+
+| 代码 | 各遍的正确数 | 平均 |
+|:---|:---|---:|
+| 基线和更早的分支 | 187、185、188、185、188 | 186.6 |
+| 四项优化，q 按 head 的 scale | 187 | |
+| 四项优化，q 直接转 | 181、186、183、184、184、**186** | 184.0 |
+
+- **平均低 2.6 题，多半是采样的波动，没有完全排除。** 每一遍的回答都不同，任意两遍有 7 到 8 题对错
+  不同，每遍的波动约 2 题。下面的数值检查都没有发现两版代码有差别。
+- **有一条回答陷入了死循环，和 kernel 无关。** 这次提交的那一遍里，第 147 题在第 10,895 个推理 token
+  之后一直重复“ PtF?”，直到 131072 个 token 的上限，按错算；其余 197 条没有空回答、乱码、泄漏的特殊
+  token 或重复。把题目和循环之前的推理原样喂给两个 server，只差 prefill 用 FlyDSL 还是 Triton：写过
+  一次“PtF?”之后再写一次的概率都是 99.7%，采样 160 次里一直没出来的是 77% 和 73%。是模型自己的
+  退化。
+
+数值检查（自写脚本，诊断 server，暖缓存）：
+
+| 检查 | 基线 | 四项优化 |
+|:---|---:|---:|
+| 15 道 GPQA 题单独做 prefill，24 个 DSA 层的每一行：注意力输出对精确 BF16 注意力的相对误差 | 4.35e-2 | 4.32e-2 |
+| 同一批输入，输出在精确值方向上的增益减 1 | -1.68e-2 | -1.68e-2 |
+| 198 条 GPQA prompt 逐条单独发，prompt 每个 token 的平均 logprob；差 +0.00019 ± 0.00027 | -0.30558 | -0.30539 |
+| 同上，32 条一起发，四项都走到；差 -0.00057 ± 0.00036，每边只有一个 server | -0.30598 | -0.30655 |
+
+- 前向本身每次不完全一样（BF16 的舍入加上路由专家累加的次序不固定）：同一条 prompt 在同一版代码上
+  发两次，首 token 的 top-20 logprob 平均差 0.24；两版代码之间也是 0.24。40K 的 prompt 上，同一个
+  server 的两次相同请求差 0.249 和 0.275，基线对四项全开是 0.270 和 0.284。
+- 冷启动之后的第一批请求里，31 条合并成的那个 prefill batch 要等约 9 s，之后同样大小的 batch 约 1.1 s，
+  所以这一遍的平均 TTFT 是 1.99 s；server 先跑过长 prompt 的话约 0.55 s。基线也是这样。
+
+### 13.6 测试和限制
+
+**测试**（单卡，新的空缓存）：
+
+| 测试 | 结果 |
+|:---|:---|
+| AITER `op_tests/test_flydsl_sparse_mla_fp8raw.py` | 通过；含只有一个 key 的行逐位相同、两个 key 的权重正好 2/3 和 1/3、q 超出 FP8 范围时按 240 算 |
+| AITER `op_tests/test_pyhip_moe_a8w4_gfx942.py` | 通过；预量化的调用和 BF16 的调用误差都是 0 |
+| SGLang `test_triton_sparse_mla_hip.py::test_sparse_mla_prefill_gfx942` | 通过；最差的一行对 FP64 参考 4.3e-2（Triton 4.5e-2） |
+| SGLang `test/registered/unit/layers/moe/test_aiter_runner.py` | 13 个通过 |
+
+`shard_front` 和 `_forward_row_front` 由 gfx950 和 gfx942 共用，改动前后的等价性在 CPU 上用假的
+collective 和假的 kernel 比过：中间张量、调用序列和输出全部一致。新 kernel 的开关，开和关都在 8 卡上
+启动过。
+
+**限制。**
+
+- 只在 8 张 MI325X、TP8 上测过。MI300X 和 MI308X 走同一条代码路径，没有测。
+- 这台机器跑不了 gfx950：gfx950 那条路径的等价性只有上面 CPU 上的证据。
+- **Attention DCP。** 四项在 DCP 下都不走，或者退回原来的路径，不妨碍以后开 DCP；开了之后这
+  几项的收益没有：
+  - 新 kernel 的条件里有 `attn_dcp_size == 1`，DCP 下 prefill 留在 Triton。
+  - MoE 的按行分片要求 attention TP 等于 TP，否则回到原来的流程；预量化在它的前段里，跟着
+    不走。
+  - Indexer 的 `all_gatherv` 需要 attention-TP 组有 PyNCCL；没有时行拆分整个不做（各 rank 各算
+    全部的行）。上游 main 在 #51707 之后子组也有 PyNCCL。
+- 新 kernel 只接最多 16 个 head、576 字节的原始 FP8 行；别的调用留在 Triton。
+- 预量化只在专家是 pyhip 的布局（`AITER_USE_PYHIP_A8W4_MOE=1`）时生效；expert parallelism 不走。
+- 消融的每个对照只跑了一次。
+- 36 组和 DeepSWE 没有在这版代码上重跑；指南里的 36 组表是基线的。
 
 ## 附录 A：server 里的 kernel 比单独跑慢的原因：功耗上限下的降频和负载的轻重交替（2026-12-15 的诊断）
 

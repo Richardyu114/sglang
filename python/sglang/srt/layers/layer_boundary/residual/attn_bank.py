@@ -29,9 +29,9 @@ from sglang.srt.runtime_context import get_parallel
 from sglang.srt.utils import is_gfx95_supported, is_gfx942_supported
 
 _is_gfx95 = is_gfx95_supported()
-# gfx942 takes K3's row-sharded FFN read; the row-sharded stream is gfx950's.
-_reads_ffn_row_shards = _is_gfx95 or is_gfx942_supported()
-if _reads_ffn_row_shards:
+_is_gfx942 = is_gfx942_supported()
+# K3's row-sharded FFN read and row-sharded stream, on gfx950 and gfx942.
+if _is_gfx95 or _is_gfx942:
     from sglang.srt.layers.layer_boundary.residual import attn_bank_hip
 
 
@@ -70,7 +70,9 @@ def _bank_rows(bank: AttnResidual, hidden_states) -> Optional[slice]:
     if rows == total:
         return None
     parallel = get_parallel()
-    if _is_gfx95 and (shard := attn_bank_hip.stream_rows(rows, total, parallel)):
+    if (_is_gfx95 or _is_gfx942) and (
+        shard := attn_bank_hip.stream_rows(rows, total, parallel)
+    ):
         return shard
     if rows * parallel.attn_tp_size != total:
         raise RuntimeError(
@@ -143,7 +145,7 @@ class AttnBankState:
             score_norm=self.attn_score_norm,
             write=self.writes_block,
         )
-        if _is_gfx95 and not self.reads_slices:
+        if (_is_gfx95 or _is_gfx942) and not self.reads_slices:
             normed = attn_bank_hip.gather_stream_read(self.bank.require(), normed)
         return normed, None if self.writes_block else residual
 
@@ -287,7 +289,7 @@ class _FfnReadout(_BankReadout):
     @property
     def completing_fusions(self) -> Tuple[ReadoutFusion, ...]:
         state = self.state
-        if _reads_ffn_row_shards and state.ffn_row_shard is not None:
+        if (_is_gfx95 or _is_gfx942) and state.ffn_row_shard is not None:
             return (attn_bank_hip.row_sharded_ffn_read(state), *state.ffn_input_fusions)
         if not state.fuses_slice_collectives:
             return state.ffn_input_fusions
@@ -352,7 +354,7 @@ class AttnBankOutputRead:
         )
         if read is None:
             read = bank.forward(*read_args, self.norm, rows=rows)
-            if _is_gfx95 and not self.reads_attn_tp_slices:
+            if (_is_gfx95 or _is_gfx942) and not self.reads_attn_tp_slices:
                 read, rows = attn_bank_hip.gather_stream_output(bank, read, rows)
             if rows is not None:
                 read = (self._gather(read[0]), read[1])

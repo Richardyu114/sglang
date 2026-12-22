@@ -1,15 +1,23 @@
 #!/usr/bin/env python3
 """DSA sparse attention at Kimi-K3.1-Pro's TP8 shape (12 heads, 2048 positions per
-token, 576-byte FP8 FNUZ KV rows) on gfx942: SGLang's Triton kernels against AITER's
-Gluon sparse_mla_fwd with FP8 and with BF16 dots.
+token, 576-byte FP8 FNUZ KV rows) on gfx942: what launch_tp8_server.sh runs (decode:
+SGLang's Triton split-K kernel; prefill: AITER's FlyDSL kernel) against the Triton
+kernels that prefill runs with SGLANG_USE_AITER_FLYDSL_SPARSE_MLA_PREFILL=0 and
+AITER's Gluon sparse_mla_fwd with FP8 and with BF16 dots.
 
     HIP_VISIBLE_DEVICES=0 python3 utils/bench_sparse_mla.py
 
-The KV pool has the server's 1227968 rows (707 MB, so AITER addresses it with 32-bit
-offsets as in the server). A decode call reads another set of pool rows on every call,
-as a decode step does: its rows are not in the GPU's L2. A prefill call reads the rows
-of one 128K-token context, which the calls before it have read too. The last three
-columns are 1 - cosine of the first set's output to an FP32 reference.
+The SGLang column calls the kernel that server picks for that phase; the call does
+not go through the attention backend, so the switch does not change it.
+
+The KV pool has the server's 1227968 rows (707 MB, so AITER's Gluon kernel addresses it
+with 32-bit offsets as in the server). A decode call reads another set of pool rows on
+every call, as a decode step does: its rows are not in the GPU's L2. A prefill call
+reads the rows of one 128K-token context, which the calls before it have read too. Its
+top-k is uniform over that context, so neighbouring rows share about 32 keys where a
+real request shares over a thousand: a prefill call of a server is faster than the one
+timed here (FlyDSL at 16384 rows: 4.3 ms here, 2.9 ms in a server trace). The last four
+columns are 1 - cosine to an FP32 reference, over the first rows of the first set.
 """
 
 import itertools
@@ -18,6 +26,7 @@ import torch
 from aiter.ops.triton.attention.sparse_mla import sparse_mla_fwd
 from aiter.test_common import run_perftest
 
+from sglang.kernels.ops.attention.dsa import sparse_mla_prefill_gfx942
 from sglang.kernels.ops.attention.dsa.triton_sparse_mla import triton_sparse_mla_fwd
 from sglang.kernels.ops.attention.dsa.triton_sparse_mla_decode import (
     triton_sparse_mla_decode_splitk,
@@ -68,6 +77,8 @@ def one_minus_cos(out: torch.Tensor, ref: torch.Tensor) -> float:
 
 
 def main() -> None:
+    if not sparse_mla_prefill_gfx942.preload(HEADS, "cuda"):
+        raise SystemExit("AITER has no FlyDSL sparse MLA kernel for gfx942")
     torch.manual_seed(0)
     kv = make_pool()
     one = torch.ones(1, dtype=torch.float32, device="cuda")
@@ -78,6 +89,12 @@ def main() -> None:
         )[0]
 
     def sglang_prefill(q, rows):
+        # the backend's pick for a prefill batch: AITER's FlyDSL kernel
+        return sparse_mla_prefill_gfx942.sparse_mla_prefill_gfx942(
+            q[..., :D_V], q[..., D_V:], kv, rows.unsqueeze(1), SM_SCALE
+        )[0]
+
+    def triton_prefill(q, rows):
         return triton_sparse_mla_fwd(
             q[..., :D_V], q[..., D_V:], kv, rows.unsqueeze(1), SM_SCALE, d_v=D_V
         )[0]
@@ -97,10 +114,11 @@ def main() -> None:
         )[0]
 
     print(
-        "| tokens | call | SGLang Triton, us | Gluon FP8 dots, us | Gluon BF16 dots, us "
-        "| SGLang 1-cos | Gluon FP8 1-cos | Gluon BF16 1-cos |"
+        "| tokens | call | SGLang, us | Triton, us | Gluon FP8 dots, us "
+        "| Gluon BF16 dots, us | SGLang 1-cos | Triton 1-cos | Gluon FP8 1-cos "
+        "| Gluon BF16 1-cos |"
     )
-    print("|---:|:---|---:|---:|---:|---:|---:|---:|")
+    print("|---:|:---|---:|---:|---:|---:|---:|---:|---:|---:|")
     for tokens, mode in CASES:
         sets = make_sets(tokens, mode)
         ref = reference(kv, sets[0][0][:8], sets[0][1][:8])
@@ -108,18 +126,25 @@ def main() -> None:
         indptr = torch.arange(
             0, (tokens + 1) * TOPK, TOPK, dtype=torch.int32, device="cuda"
         )
+        # decode is the Triton kernel already: its Triton column stays empty
+        candidates = [
+            sglang,
+            triton_prefill if mode == "prefill" else None,
+            gluon("fp8", indptr),
+            gluon("bf16", indptr),
+        ]
         times, errors = [], []
-        for fn in (sglang, gluon("fp8", indptr), gluon("bf16", indptr)):
-            errors.append(one_minus_cos(fn(*sets[0])[:8], ref))
+        for fn in candidates:
+            if fn is None:
+                times.append("-")
+                errors.append("-")
+                continue
+            errors.append(f"{one_minus_cos(fn(*sets[0])[:8], ref):.1e}")
             cycle = itertools.cycle(sets)
             _, us = run_perftest(lambda: fn(*next(cycle)))
-            times.append(us)
+            times.append(f"{us:.1f}")
         print(
-            f"| {tokens} | {mode} | "
-            + " | ".join(f"{us:.1f}" for us in times)
-            + " | "
-            + " | ".join(f"{err:.1e}" for err in errors)
-            + " |",
+            f"| {tokens} | {mode} | " + " | ".join(times + errors) + " |",
             flush=True,
         )
         del sets, ref

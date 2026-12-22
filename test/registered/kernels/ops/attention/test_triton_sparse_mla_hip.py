@@ -7,7 +7,10 @@ import pytest
 import torch
 
 import sglang.kernels.ops.attention.dsa.sparse_mla_decode_gfx950 as mla_gfx950
-from sglang.kernels.ops.attention.dsa import sparse_mla_prefill_gfx950
+from sglang.kernels.ops.attention.dsa import (
+    sparse_mla_prefill_gfx942,
+    sparse_mla_prefill_gfx950,
+)
 from sglang.kernels.ops.attention.dsa.transform_index import (
     transform_index_page_table_dcp,
 )
@@ -28,7 +31,7 @@ from sglang.kernels.ops.attention.dsa.triton_sparse_mla_decode import (
 )
 from sglang.kernels.ops.quantization.dsa_quant_k_cache import quantize_k_cache
 from sglang.srt.layers.attention.dsa import dsa_backend_hip
-from sglang.srt.utils import is_gfx95_supported, is_hip
+from sglang.srt.utils import is_gfx95_supported, is_gfx942_supported, is_hip
 from sglang.test.ci.ci_register import register_amd_ci
 
 register_amd_ci(est_time=35, stage="base-a-jit-kernel-unit", runner_config="amd")
@@ -422,6 +425,60 @@ def test_sparse_mla_prefill_gfx950():
     o, r = out[0, keep].float(), ref_out[keep]
     assert ((o - r).norm() / r.norm()).item() < 4e-3
     torch.testing.assert_close(lse[keep], ref_lse[keep], rtol=0, atol=1e-4)
+
+
+@pytest.mark.skipif(not is_gfx942_supported(), reason="gfx942 only")
+def test_sparse_mla_prefill_gfx942():
+    """Kimi-K3.1's TP8 shard (12 heads, head-major q) on raw FP8 rows: AITER's
+    kernel masks as the Triton kernels do, with a top-k that ends inside a key step,
+    -1 after and between the keys, and a row with no key. A row with one key
+    returns that key's latent bit for bit: the tolerance of the other rows would
+    pass one misread key in a thousand."""
+    pytest.importorskip("aiter.ops.flydsl.sparse_mla_fp8raw")
+    T, H, topk = 96, 12, 1000
+    torch.manual_seed(topk + H)
+    fp8 = torch.float8_e4m3fnuz if _IS_FNUZ else torch.float8_e4m3fn
+    keys = (torch.randn(_PREFILL_POOL, _DV + _DR, device=_DEVICE) * 0.5).to(fp8)
+    kv = keys.view(_PREFILL_POOL, 1, _DV + _DR)
+    q_nope = torch.randn(T, H, _DV, device=_DEVICE, dtype=torch.bfloat16) * 3.0
+    q_rope = torch.randn(T, H, _DR, device=_DEVICE, dtype=torch.bfloat16) * 3.0
+    # [H, T, D] storage viewed as [T, H, D]
+    q_nope = q_nope.transpose(0, 1).contiguous().transpose(0, 1)
+    q_rope = q_rope.transpose(0, 1).contiguous().transpose(0, 1)
+    idx = torch.randint(0, _PREFILL_POOL, (T, topk), device=_DEVICE, dtype=torch.int32)
+    idx[:8, -300:] = -1
+    idx[8] = -1
+    idx[9, ::3] = -1
+    # rows 10..15 keep one key: at the ends of a 16-token group, a step, the table
+    lone_rows = torch.arange(10, 16, device=_DEVICE)
+    lone_cols = torch.tensor([0, 15, 16, 127, 128, topk - 1], device=_DEVICE)
+    lone_slots = idx[lone_rows, lone_cols].long()
+    idx[lone_rows] = -1
+    idx[lone_rows, lone_cols] = lone_slots.int()
+    indices = idx.unsqueeze(1)
+    sm_scale = (_DV + _DR) ** -0.5
+    # the backend's order: compile at init, then ask per batch
+    assert sparse_mla_prefill_gfx942.preload(num_heads=H, device=_DEVICE)
+    assert sparse_mla_prefill_gfx942.supports_sparse_mla_prefill_gfx942(
+        q_nope, q_rope, kv, indices, _DV
+    )
+
+    out = sparse_mla_prefill_gfx942.sparse_mla_prefill_gfx942(
+        q_nope, q_rope, kv, indices, sm_scale
+    )
+    ref_out, _ = _keys_reference(
+        torch.cat([q_nope.float(), q_rope.float()], -1), keys.float(), idx, sm_scale
+    )
+
+    assert out.shape == (1, T, H, _DV)
+    assert torch.all(out[0, 8] == 0)
+    lone = keys[lone_slots, :_DV].float().to(torch.bfloat16)
+    assert torch.equal(out[0, lone_rows], lone[:, None, :].expand(-1, H, -1))
+    keep = torch.arange(T, device=_DEVICE) != 8
+    o, r = out[0, keep].float().flatten(1), ref_out[keep].flatten(1)
+    # q and the attention weights cast to FP8 as the Triton kernel on this cache
+    # casts them; the worst row is 4.3e-2 off on MI325X (Triton: 4.5e-2).
+    assert ((o - r).norm(dim=1) / r.norm(dim=1)).max().item() < 7e-2
 
 
 @pytest.mark.skipif(not is_gfx95_supported(), reason="gfx950 kernel")

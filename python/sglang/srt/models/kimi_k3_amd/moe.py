@@ -19,13 +19,15 @@ from sglang.srt.distributed.device_communicators.pynccl_allocator import (
     use_symmetric_memory,
 )
 from sglang.srt.environ import envs
+from sglang.srt.layers import zero_copy_context
 from sglang.srt.layers.activation import SituAndMul
 from sglang.srt.layers.communication import k3_ar_fusion
 from sglang.srt.layers.dp_attention import is_allocation_symmetric
 from sglang.srt.layers.layer_boundary.residual.attn_bank import AttnBank
 from sglang.srt.layers.layernorm import RMSNorm
 from sglang.srt.layers.linear import ReplicatedLinear, RowParallelLinear
-from sglang.srt.layers.moe.topk import TopKOutputChecker
+from sglang.srt.layers.moe.token_dispatcher.standard import GatheredFp8RowScale
+from sglang.srt.layers.moe.topk import StandardTopKOutput, TopKOutputChecker
 from sglang.srt.model_executor.runner_backend_utils.breakable_cuda_graph.context import (
     is_in_breakable_cuda_graph,
 )
@@ -42,8 +44,9 @@ if TYPE_CHECKING:
     from sglang.kernels.ops.communication.k3_ll_comm_hip import LLComm
 
 _is_gfx95 = is_gfx95_supported()
+_is_gfx942 = is_gfx942_supported()
 # The row-sharded tail and its FFN read call no gfx950-only kernel.
-_row_sharded_tail_supported = _is_gfx95 or is_gfx942_supported()
+_row_sharded_tail_supported = _is_gfx95 or _is_gfx942
 _use_aiter = is_hip() and get_bool_env_var("SGLANG_USE_AITER")
 if _is_gfx95:
     from sglang.kernels.ops.attention import k3_attn_res_read_hip
@@ -394,13 +397,13 @@ class KimiK3MoEHipMixin:
         return stream[:num_tokens]
 
     def _build_row_sharded_front(self) -> None:
-        """Post-load on gfx950: turn on shard_front, which runs the MoE front (router
-        top-k, latent down-proj) on this rank's rows on top of the row-sharded tail,
-        the shared experts TP-sharded on the all-gathered normed input
+        """Post-load on gfx950 / gfx942: turn on shard_front, which runs the MoE front
+        (router top-k, latent down-proj) on this rank's rows on top of the row-sharded
+        tail, the shared experts TP-sharded on the all-gathered normed input
         (SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_ROUTED_FRONT)."""
         if not (
             envs.SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_ROUTED_FRONT.get()
-            and _is_gfx95
+            and _row_sharded_tail_supported
             and self.tp_size > 1
             and self._eligible_for_fused_front
             # the merged front is [gate_up | router | latent] (not the EP pair)
@@ -412,20 +415,18 @@ class KimiK3MoEHipMixin:
     def shard_front(self, normed: torch.Tensor, num_tokens: int) -> bool:
         """The row-sharded batch's front on this rank's padded rows of the
         normed FFN input: router top-k and latent from the merged front weight.
-        Gathers the routed experts' MXFP8 input (rows quantize the same as after
-        a gather) and the top-k, and the normed input for the TP-sharded shared
-        experts (on the side stream under the front GEMM); forward() then runs the
-        experts and the tail. False leaves the batch to the regular path."""
-        from sglang.kernels.ops.moe.k3_a8w4_gfx950 import quant_mxfp8
+        Gathers the routed experts' input in the form they read (rows quantize
+        the same as after a gather) and the top-k, and the normed input for the
+        TP-sharded shared experts (on the side stream under the front GEMM);
+        forward() then runs the experts and the tail. False leaves the batch to
+        the regular path."""
         from sglang.srt.models.kimi_k3 import _k3_bf16_gemm
 
-        min_tokens = self._a8w4_moe_min_tokens
-        if (
-            not self._row_front_on
-            # the A8W4 kernels and the latent reduce write bf16
-            or normed.dtype != torch.bfloat16
-            or min_tokens is None
-            or not min_tokens <= num_tokens <= self._a8w4_moe_max_tokens
+        if not (
+            self._row_front_on
+            # the routed experts and the latent reduce write bf16
+            and normed.dtype == torch.bfloat16
+            and self._routed_takes_row_front(num_tokens)
         ):
             return False
         tp_group = get_parallel().tp_group
@@ -436,8 +437,11 @@ class KimiK3MoEHipMixin:
             side_stream,
             lambda: tp_group.all_gather_into_tensor(normed_all, normed.contiguous()),
         )
+        # in the fused front's dtype (fp32 on gfx950 under AITER)
         fused = _k3_bf16_gemm(
-            normed, self._front_w[self._front_sizes[0] :], out_dtype=torch.float32
+            normed,
+            self._front_w[self._front_sizes[0] :],
+            out_dtype=torch.float32 if self._front_fp32 else None,
         )
         router_logits, routed_input = torch.split(fused, self._front_sizes[1:], dim=-1)
         topk_output = self.topk(normed, router_logits)
@@ -450,12 +454,11 @@ class KimiK3MoEHipMixin:
             ],
             dim=-1,
         )
-        a, a_scale = quant_mxfp8(routed_input.to(normed.dtype))
         # one gather for the routed input, its scales and the top-k; bytes travel
         # as bf16 pairs
-        topk_bytes = topk.view(torch.uint8)
-        widths = (a.shape[1], a_scale.shape[1], topk_bytes.shape[1])
-        packed = torch.cat([a, a_scale, topk_bytes], dim=-1)
+        parts = (*self._routed_gather_parts(routed_input.to(normed.dtype)), topk)
+        widths = [part.shape[1] * part.element_size() for part in parts]
+        packed = torch.cat([part.view(torch.uint8) for part in parts], dim=-1)
         packed_all = packed.new_empty(self.tp_size * packed.shape[0], packed.shape[1])
         # behind the normed gather on the side stream
         _run_on_side_stream(
@@ -466,10 +469,14 @@ class KimiK3MoEHipMixin:
         )
         if side_stream is not None:
             torch.cuda.current_stream().wait_stream(side_stream)
-        a_all, scale_all, topk_all = packed_all[:num_tokens].split(widths, dim=-1)
-        topk_all = topk_all.contiguous().view(torch.float32)
+        # dense rows in the dtypes they were packed from: the experts read no stride
+        gathered = [
+            rows.contiguous().view(part.dtype)
+            for rows, part in zip(packed_all[:num_tokens].split(widths, dim=-1), parts)
+        ]
+        topk_all = gathered[-1]
         self._row_front_out = (
-            (a_all.contiguous(), scale_all.contiguous()),
+            tuple(gathered[:-1]),
             topk_all[:, :top_k].contiguous().view(torch.int32),
             topk_all[:, top_k:].contiguous(),
             normed,
@@ -484,17 +491,18 @@ class KimiK3MoEHipMixin:
         reduce-scatter on the side stream under the routed experts."""
         from sglang.srt.models.kimi_k3 import _k3_bf16_gemm
 
-        a_mx, topk_ids, topk_weights, normed, normed_all = self._row_front_out
+        routed, topk_ids, topk_weights, normed, normed_all = self._row_front_out
         self._row_front_out = None
-        num_tokens = a_mx[0].shape[0]
+        num_tokens = topk_ids.shape[0]
         rows = normed.shape[0]
         tp_group = get_parallel().tp_group
         side_stream = _eager_side_stream()
-        # fp32 gate_up into the SiTU, as the fused front feeds it
+        # gate_up in the fused front's dtype, as it feeds the activation (fp32
+        # into the SiTU on gfx950 under AITER)
         gate_up = _k3_bf16_gemm(
             normed_all,
             self.shared_experts.gate_up_proj.weight,
-            out_dtype=torch.float32,
+            out_dtype=torch.float32 if self._front_fp32 else None,
         )
         shared_rows = _k3_bf16_gemm(
             self.shared_experts.act_fn(gate_up),
@@ -505,10 +513,11 @@ class KimiK3MoEHipMixin:
             side_stream, lambda: tp_group.reduce_scatter_tensor(shared, shared_rows)
         )
         latent_rows = normed.new_empty(rows * self.tp_size, self.moe_hidden_size)
-        # bf16 rows of the latent's shape; the experts read a_mx instead
-        latent_shape = normed.new_empty(1, 1).expand(num_tokens, self.moe_hidden_size)
-        self._run_a8w4(
-            latent_shape, topk_ids, topk_weights, latent_rows[:num_tokens], a_mx=a_mx
+        self._forward_routed_gathered(
+            routed=routed,
+            topk_ids=topk_ids,
+            topk_weights=topk_weights,
+            latent=latent_rows[:num_tokens],
         )
         latent_rows[num_tokens:].zero_()
         latent = latent_rows.new_empty(rows, self.moe_hidden_size)
@@ -518,6 +527,99 @@ class KimiK3MoEHipMixin:
         if side_stream is not None:
             torch.cuda.current_stream().wait_stream(side_stream)
         return self._row_tail(latent, shared, num_tokens, prefix_sum)
+
+    def _routed_takes_row_front(self, num_tokens: int) -> bool:
+        """Whether the routed experts take what shard_front gathers for a batch of
+        num_tokens: on gfx950 the batches sglang's A8W4 GEMMs take; gfx942's MoE
+        runner adds no limit of its own."""
+        if _is_gfx942:
+            return True
+        min_tokens = self._a8w4_moe_min_tokens
+        return (
+            min_tokens is not None
+            and min_tokens <= num_tokens <= self._a8w4_moe_max_tokens
+        )
+
+    def _routed_gather_parts(
+        self, routed_input: torch.Tensor
+    ) -> tuple[torch.Tensor, ...]:
+        """shard_front's bf16 routed input as the [rows, n] tensors its gather
+        carries, in the form the routed experts read: MXFP8 rows and block scales
+        for gfx950's A8W4 GEMMs; on gfx942 AITER's fp8 rows and one fp32 scale per
+        row, or the bf16 rows when its experts take those."""
+        if _is_gfx942:
+            quantize = self._aiter_row_quantizer
+            if quantize is None:
+                return (routed_input,)
+            rows, row_scale = quantize(routed_input)
+            return rows, row_scale.view(-1, 1)
+        from sglang.kernels.ops.moe.k3_a8w4_gfx950 import quant_mxfp8
+
+        return quant_mxfp8(routed_input)
+
+    @cached_property
+    def _aiter_row_quantizer(self) -> Optional[Callable]:
+        """AITER's quantizer of the routed input into the fp8 rows its gfx942 A8W4
+        experts read, returning (rows, one fp32 scale per row); None when those
+        experts take bf16 rows."""
+        if not _use_aiter:
+            return None
+        from sglang.srt.layers.quantization.mxfp4 import Mxfp4MoEMethod
+
+        experts = self.experts
+        method = experts.quant_method
+        if not (
+            isinstance(method, Mxfp4MoEMethod)
+            and method.use_aiter_moe
+            # quantized rows reach the experts as gathered: no pad on the way
+            and method.hidden_pad == 0
+        ):
+            return None
+        try:
+            from aiter.fused_moe import moe_input_quantizer
+        except ImportError:
+            return None
+        quantize = moe_input_quantizer(
+            w1=experts.w13_weight,
+            w2=experts.w2_weight,
+            w1_scale=experts.w13_weight_scale,
+            w2_scale=experts.w2_weight_scale,
+        )
+        if quantize is not None:
+            print_info_once(
+                "Kimi-K3 row-sharded MoE front: the routed input is gathered as "
+                "AITER's fp8 rows"
+            )
+        return quantize
+
+    def _forward_routed_gathered(
+        self,
+        routed: tuple[torch.Tensor, ...],
+        topk_ids: torch.Tensor,
+        topk_weights: torch.Tensor,
+        latent: torch.Tensor,
+    ) -> None:
+        """The routed experts on what shard_front gathered (_routed_gather_parts'
+        rows and the top-k), written into latent."""
+        if _is_gfx942:
+            routed_input, *row_scale = routed
+            with zero_copy_context.set_moe_output(latent):
+                expert_output = self.experts(
+                    routed_input,
+                    StandardTopKOutput(topk_weights, topk_ids, None),
+                    # fp8 rows come with their scales: the runner skips its quantization
+                    pre_quant_input=(
+                        GatheredFp8RowScale(row_scale[0].view(-1))
+                        if row_scale
+                        else None
+                    ),
+                )
+            if expert_output.data_ptr() != latent.data_ptr():
+                latent.copy_(expert_output)
+            return
+        # bf16 rows of the latent's shape; the experts read the MXFP8 rows instead
+        latent_shape = latent.new_empty(1, 1).expand(latent.shape)
+        self._run_a8w4(latent_shape, topk_ids, topk_weights, latent, a_mx=routed)
 
     def _column_tail_and_next_read(
         self,
@@ -689,7 +791,8 @@ def ffn_row_shards_hip(layer) -> Optional[Callable[[int], bool]]:
 
 
 def _row_sharded_switch_on() -> bool:
-    """Either opt-in gfx950 row-sharded switch: the routed front or the stream."""
+    """Either opt-in gfx950 / gfx942 row-sharded switch: the routed front or the
+    stream."""
     return (
         envs.SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_ROUTED_FRONT.get()
         or envs.SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_STREAM.get()
@@ -768,7 +871,8 @@ def link_row_sharded_stream_hip(model) -> None:
 def link_hip_paths(model) -> None:
     """A KimiK3LinearModel's links between its layers' ROCm paths, once every
     layer is built."""
-    link_column_tails_hip(model)
+    if _is_gfx95:
+        link_column_tails_hip(model)
     link_row_sharded_stream_hip(model)
 
 

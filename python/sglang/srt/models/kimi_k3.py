@@ -179,11 +179,13 @@ _is_npu = is_npu()
 _aiter_k3_opt = get_bool_env_var("SGLANG_AITER_K3_OPT")
 if _is_gfx95:
     from sglang.srt.models.kimi_k3_amd.kimi_k3_hip import (
-        aggregate_stream_hip,
         k3_bf16_gemm_hip,
         kda_f_b_gemm_hip,
         mono_output_gate_hip,
     )
+if _is_gfx95 or _is_gfx942:
+    # the read of a stream the row-sharded MoE tail left on this rank's rows
+    from sglang.srt.models.kimi_k3_amd.kimi_k3_hip import aggregate_stream_hip
 
 # (n, k) -> ((m_lo, m_hi, tactic), ...); tactic None = the ladder pick.
 _K3_TGV_M_RANGES = {
@@ -1837,14 +1839,14 @@ class KimiK3MoE(KimiK3MoEHipMixin, nn.Module):
         cp_shard_rows: the rows are gathered rank-major over the attention-CP
         group, and only this rank's CP rows of the output are returned."""
         num_tokens, hidden_size = hidden_states.shape
-        if _is_gfx95 and self._row_front_out is not None:
+        if (_is_gfx95 or _is_gfx942) and self._row_front_out is not None:
             # the FFN read already ran the front on this rank's rows (shard_front)
             return self._forward_row_front(prefix_sum)
         hidden_states = hidden_states.view(-1, hidden_size)
         if cp_shard_rows:
             return self._forward_cp_shard_rows(hidden_states)
         if hidden_states.shape[0] > 0 and self._eligible_for_fused_front:
-            # the row-sharded tail may leave the stream on this rank's rows (gfx950)
+            # the row-sharded tail may leave the stream on this rank's rows
             if _is_gfx95 or _is_gfx942:
                 return self._forward_fused_hip(hidden_states, prefix_sum=prefix_sum)
             out = self._forward_fused(hidden_states, prefix_sum=prefix_sum)
@@ -3428,7 +3430,7 @@ class KimiK3LinearModel(nn.Module):
         )
         if self.kda_dwdp is not None:
             self.kda_dwdp.build()
-        if _is_gfx95:
+        if _is_gfx95 or _is_gfx942:
             link_hip_paths(self)
 
     def forward(
@@ -3586,8 +3588,8 @@ class KimiK3LinearModel(nn.Module):
             score_proj = self.output_attn_res_proj
             score_norm = self.output_attn_res_norm
             nvb = _cdiv(self.end_layer, self.config.attn_res_block_size)
-        # gfx950's row-sharded MoE tail can leave the stream on this rank's rows
-        if _is_gfx95:
+        # the row-sharded MoE tail can leave the stream on this rank's rows
+        if _is_gfx95 or _is_gfx942:
             return aggregate_stream_hip(
                 self.attn_bank.require(), hidden_states, nvb, score_proj, score_norm
             )

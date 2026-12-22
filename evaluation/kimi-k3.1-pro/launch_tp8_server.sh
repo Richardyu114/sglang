@@ -48,6 +48,14 @@ export SGLANG_ROCM_RUNTIME_RESERVE_GB=10
 export SGLANG_OPT_MAMBA_SKIP_DECODE_LOCK=1
 export HSA_USERPTR_FOR_PAGED_MEM=0
 export SGLANG_AITER_K3_OPT=1
+# Prefill batches of 4096 rows or more, as in the recipe: the MoE front runs on this
+# rank's 1/8 of the rows, and the MoE output stays on them until the next layer's
+# attention has read it. Set either to 0 to compare without it.
+export SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_ROUTED_FRONT=${SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_ROUTED_FRONT:-1}
+export SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_STREAM=${SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_STREAM:-1}
+# Sparse attention of the DSA prefill: 1 runs AITER's FlyDSL kernel, 0 SGLang's Triton
+# kernel. SGLang's default is 0.
+export SGLANG_USE_AITER_FLYDSL_SPARSE_MLA_PREFILL=${SGLANG_USE_AITER_FLYDSL_SPARSE_MLA_PREFILL:-1}
 # MXFP4 weights x FP8 activations: the MXFP8 values, held as E4M3 FNUZ on gfx942.
 # Needs AITER's gfx942 A8W4 kernels (MI325X only); otherwise the experts run as A16W4.
 export AITER_SITUV2_A8W4=1

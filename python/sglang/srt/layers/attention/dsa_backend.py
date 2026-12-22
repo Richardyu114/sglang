@@ -139,6 +139,8 @@ from sglang.srt.utils import (
     is_xpu,
     print_warning_once,
 )
+from sglang.srt.utils.device import is_gfx942_supported
+from sglang.srt.utils.log_utils import rank0_log
 from sglang.srt.utils.torch_memory_saver_adapter import TorchMemorySaverAdapter
 
 _IS_GFX95 = is_gfx95_supported()
@@ -963,6 +965,8 @@ class DeepseekSparseAttnBackend(
 
         self._arange_buf = torch.arange(16384, device=self.device, dtype=torch.int32)
 
+        # Whether prefill's sparse MLA runs AITER's FlyDSL kernel (gfx942).
+        self.prefill_sparse_mla_gfx942 = False
         if _is_hip:
             max_bs = model_runner.req_to_token_pool.size
 
@@ -1002,6 +1006,32 @@ class DeepseekSparseAttnBackend(
                     q_dtype=torch.bfloat16,
                     kv_dtype=fp8_dtype,
                 )
+            # Opt-in: gfx942 prefill under the `triton` backend goes to AITER's FlyDSL
+            # kernel, the way triton_sparse_mla_fwd sends gfx950 to its HIP kernel. It
+            # is a candidate for `--dsa-prefill-backend aiter`, which selects only the
+            # assembly mla_decode_fwd route today.
+            # The kernel reads raw FP8 KV rows. Not validated under attention DCP:
+            # prefill keeps the Triton kernels there.
+            if (
+                envs.SGLANG_USE_AITER_FLYDSL_SPARSE_MLA_PREFILL.get()
+                and is_gfx942_supported()
+                and self.dsa_prefill_impl == "triton"
+                and envs.SGLANG_USE_AITER.get()
+                and model_runner.kv_cache_dtype == fp8_dtype
+                and self.attn_dcp_size == 1
+            ):
+                from sglang.kernels.ops.attention.dsa import sparse_mla_prefill_gfx942
+
+                # Compile the gfx942 prefill kernel before serving,
+                # not in the first prefill.
+                self.prefill_sparse_mla_gfx942 = sparse_mla_prefill_gfx942.preload(
+                    num_heads=self.local_num_q_heads, device=self.device
+                )
+                if self.prefill_sparse_mla_gfx942:
+                    rank0_log(
+                        "AITER's FlyDSL sparse MLA kernel is ready for DSA "
+                        "prefill (gfx942)."
+                    )
 
         # Speculative decoding
         self.topk = get_spec().speculative_eagle_topk or 0
@@ -2907,6 +2937,18 @@ class DeepseekSparseAttnBackend(
                 return dsa_backend_hip.forward_triton_dcp_partial(
                     self, q_nope, q_rope, kv_cache, page_table_1, layer
                 )
+            # When on, AITER's FlyDSL kernel takes gfx942 prefill at any batch size;
+            # target verify and draft extend stay on the Triton kernels.
+            if self.prefill_sparse_mla_gfx942 and phase == "prefill":
+                from sglang.kernels.ops.attention.dsa import sparse_mla_prefill_gfx942
+
+                indices = page_table_1.unsqueeze(1)
+                if sparse_mla_prefill_gfx942.supports_sparse_mla_prefill_gfx942(
+                    q_nope, q_rope, kv_cache, indices, layer.v_head_dim
+                ):
+                    return sparse_mla_prefill_gfx942.sparse_mla_prefill_gfx942(
+                        q_nope, q_rope, kv_cache, indices, layer.scaling
+                    ).squeeze(0)
             from sglang.kernels.ops.attention.dsa.triton_sparse_mla import (
                 triton_sparse_mla_fwd,
             )
