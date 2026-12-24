@@ -4,8 +4,12 @@ from unittest.mock import ANY, MagicMock, patch
 
 import torch
 
+from sglang.kernels.ops.attention.linear.kda_verify_gfx950 import (
+    supports_kda_verify_gfx950,
+)
 from sglang.srt.arg_groups.attention_hook import handle_linear_attn_backend
 from sglang.srt.arg_groups.glm5_next_hook import apply_glm5_next_spec_backend_defaults
+from sglang.srt.arg_groups.kimi_k3_hook import apply_kimi_k3_spec_backend_defaults
 from sglang.srt.arg_groups.overrides import resolution_result
 from sglang.srt.layers.attention.linear.kda_backend import (
     KDAAttnBackend,
@@ -229,6 +233,54 @@ class TestHelionKDADispatcher(unittest.TestCase):
 
 
 class TestKDACuteDslVerifySelection(unittest.TestCase):
+    def test_hip_verify_declines_a_gate_cut_along_its_channels(self):
+        """forward_extend cuts KimiLinear's 2-D gate to [num_tokens, num_tokens]: the
+        HIP verify must leave that call to Triton, not fail on it."""
+        heads, dim, steps = 2, 128, 5
+        width = heads * dim
+        gate = torch.zeros(steps, width, dtype=torch.bfloat16)
+        call = dict(
+            num_q_heads=heads,
+            num_v_heads=heads,
+            head_k_dim=dim,
+            head_v_dim=dim,
+            T=steps,
+            mixed_qkv=torch.zeros(steps, 3 * width, dtype=torch.bfloat16),
+            conv_weight=torch.zeros(3 * width, 4),
+            conv_state=torch.zeros(1, 3, 3 * width, dtype=torch.bfloat16),
+            b=torch.zeros(1, steps, heads, dtype=torch.bfloat16),
+            ssm_states=torch.zeros(1, heads, dim, dim),
+            replayssm_rawv=None,
+            intermediate_states_buffer=torch.zeros(1, steps, heads, dim, dim),
+            intermediate_conv_window=torch.zeros(
+                1, steps, 3, 3 * width, dtype=torch.bfloat16
+            ),
+        )
+        self.assertTrue(supports_kda_verify_gfx950(a=gate.unsqueeze(0), **call))
+        self.assertFalse(supports_kda_verify_gfx950(a=gate[:, :steps], **call))
+
+    def test_kimi_verify_default_is_cutedsl_on_sm100_only(self):
+        """nv_cutedsl crashes the first verify off CUDA; an explicit choice stays."""
+        for platform, explicit, expected in (
+            ({"is_gfx942": True}, None, "triton"),
+            ({"is_gfx942": True}, "nv_cutedsl", "nv_cutedsl"),
+            ({"is_gfx95": True}, None, None),
+            ({"is_sm100": True}, None, "nv_cutedsl"),
+        ):
+            facts = {"is_gfx942": False, "is_gfx95": False, "is_sm100": False}
+            facts.update(platform)
+            with self.subTest(platform=platform, explicit=explicit):
+                args = ServerArgs(
+                    model_path="dummy",
+                    speculative_algorithm="DFLASH",
+                    linear_attn_verify_backend=explicit,
+                )
+                with override_platform(**facts):
+                    apply_kimi_k3_spec_backend_defaults(args)
+                self.assertEqual(
+                    resolution_result(args, "linear_attn_verify_backend"), expected
+                )
+
     def test_cute_verify_gate_admits_sm90_and_sm100_only(self):
         """Outside the gate, nv_cutedsl verify silently runs Triton instead.
 

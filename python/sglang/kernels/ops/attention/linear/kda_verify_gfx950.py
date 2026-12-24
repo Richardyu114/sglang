@@ -1,4 +1,5 @@
-"""Fused KDA chain verify with ReplaySSM or per-step snapshots on gfx950.
+"""Fused KDA chain verify with ReplaySSM or per-step snapshots on gfx950 and gfx942
+(gfx942 tested on MI325X only).
 
 The bias-free conv and SSM state share ``cache_indices``; intermediate windows
 and snapshots use ``intermediate_state_indices``.
@@ -80,6 +81,10 @@ def supports_kda_verify_gfx950(
         and 2 <= T <= 8  # the block maps 8 token groups; groups past T idle
         and mixed_qkv.dtype == torch.bfloat16
         and a.dtype == b.dtype == torch.bfloat16
+        # KimiLinear's 2-D gate arrives cut along its channels (forward_extend):
+        # the Triton kernel reads it by stride, this one needs every channel
+        and a.numel() == mixed_qkv.shape[0] * num_v_heads * head_k_dim
+        and b.numel() == mixed_qkv.shape[0] * num_v_heads
         and conv_weight.dtype == torch.float32
         and conv_weight.dim() == 2
         and conv_weight.shape[1] == 4

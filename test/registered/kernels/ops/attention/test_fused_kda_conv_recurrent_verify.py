@@ -14,12 +14,14 @@ from sglang.kernels.ops.mamba.causal_conv1d_triton import (
     causal_conv1d_update,
 )
 from sglang.srt.layers.attention.linear.kda_backend_hip import kda_chain_verify_gfx950
-from sglang.srt.utils import is_gfx95_supported
+from sglang.srt.utils import is_gfx95_supported, is_gfx942_supported
 from sglang.test.ci.ci_register import register_amd_ci, register_cuda_ci
 
 register_cuda_ci(est_time=90, stage="base-b-kernel-unit", runner_config="1-gpu-large")
 # backend-specific: the gfx950 product-rounding boundary must stay bit-exact.
 register_amd_ci(est_time=90, suite="base-b-test-1-gpu-small-amd-mi35x")
+# backend-specific: gfx942 uses the same HIP chain verify for DFLASH.
+register_amd_ci(est_time=90, suite="base-b-test-1-gpu-small-amd")
 
 _DEVICE = "cuda"
 
@@ -383,14 +385,19 @@ def _gfx950_srt(args):
     )
 
 
-@pytest.mark.skipif(not is_gfx95_supported(), reason="gfx950 kernel")
-def test_gfx950_srt_verify_matches_triton_chain_verify():
+@pytest.mark.skipif(
+    not (is_gfx95_supported() or is_gfx942_supported()),
+    reason="HIP chain verify requires gfx950 or gfx942",
+)
+@pytest.mark.parametrize(
+    "slots,T", [([7], 5), ([7, -1, 4, 0], 5), ([7, -1, 4, 0, 6, 1], 8)]
+)
+def test_gfx950_srt_verify_matches_triton_chain_verify(slots, T):
     """kda_chain_verify_gfx950 as the KDA backend calls it, against the Triton chain
     verify: no slot equals its batch row, a -1 row writes nothing, and mixed_qkv
     and b are views of the TP8 [q, k, v, g | f_a | b | pad] in-projection."""
-    slots = [7, -1, 4, 0, 6, 1]
-    ref, new = (_gfx950_case(slots, seed=11) for _ in range(2))
-    B, H, T = len(slots), new["num_q_heads"], new["T"]
+    ref, new = (_gfx950_case(slots, seed=11, T=T) for _ in range(2))
+    B, H = len(slots), new["num_q_heads"]
     sizes = [3 * H * 128, H * 128, 128, H]
     sizes.append(-sum(sizes) % 8)  # the in-projection's rows pad to 6288 columns
     front = torch.randn(B * T, sum(sizes), device=_DEVICE, dtype=torch.bfloat16)

@@ -189,6 +189,8 @@ class TritonAttnBackend(AttentionBackend):
     verify_mla_draft_fwd: Optional[Callable[..., bool]] = None
     runs_decode: bool = True
     mla_dcp_window_verify: Optional[MlaDcpWindowVerify] = None
+    # A DFLASH MLA draft's KV ring, when the window rail reads it.
+    draft_kv_ring: Optional[DFlashDraftKVRing] = None
     # Every window rail this backend builds: the sub-pool the window layers
     # read, with the window they attend over; set per instance in __init__.
     window_lengths: Mapping[str, int] = MappingProxyType({})
@@ -306,6 +308,10 @@ class TritonAttnBackend(AttentionBackend):
             from sglang.srt.layers.attention.triton_draft_hip import init_draft_backend
 
             init_draft_backend(self, model_runner)
+        elif _is_gfx942 and model_runner.is_draft_worker:
+            # A DFLASH draft never runs forward_decode, so its graphs skip the split-KV
+            # decode partials (~1.5 GiB a rank for K3.1's draft at 50 requests).
+            self.runs_decode = not model_runner.spec_algorithm.is_dflash()
         self.num_head = (
             model_runner.model_config.get_max_num_attention_heads()
             // get_parallel().attn_tp_size
@@ -682,21 +688,32 @@ class TritonAttnBackend(AttentionBackend):
         CUDA-graph buffers when ``graph``; ``aligned`` adds the tile-aligned rail."""
         rails = {}
         for name, window in self.window_lengths.items():
-            kv_indptr, kv_indices, kv_lens, kv_offsets = update_sliding_window_buffer(
-                self.window_kv_indptr[name],
-                self.runner_ids,
-                plan,
-                req_pool_indices,
-                window,
-                lens,
-                bs,
-                self.device,
-                self.token_to_kv_pool,
-                window_kv_indices=(
-                    self.cuda_graph_window_kv_indices[name] if graph else None
-                ),
-                kind=name,
+            window_kv_indices = (
+                self.cuda_graph_window_kv_indices[name] if graph else None
             )
+            if self.draft_kv_ring is not None:
+                window_buffer = self.draft_kv_ring.window_rail(
+                    req_pool_indices,
+                    lens,
+                    window=window,
+                    indptr=self.window_kv_indptr[name],
+                    out=window_kv_indices,
+                )
+            else:
+                window_buffer = update_sliding_window_buffer(
+                    self.window_kv_indptr[name],
+                    self.runner_ids,
+                    plan,
+                    req_pool_indices,
+                    window,
+                    lens,
+                    bs,
+                    self.device,
+                    self.token_to_kv_pool,
+                    window_kv_indices=window_kv_indices,
+                    kind=name,
+                )
+            kv_indptr, kv_indices, kv_lens, kv_offsets = window_buffer
             if not with_offsets:
                 kv_offsets = None
             elif graph:
@@ -1038,10 +1055,20 @@ class TritonAttnBackend(AttentionBackend):
         return rails
 
     def set_draft_kv_ring(self, ring: DFlashDraftKVRing) -> None:
-        """Read a DFLASH MLA draft's window keys from its per-request KV ring; only
-        ROCm's DCP window verify admits the ring on this backend."""
-        assert self.mla_dcp_window_verify is not None, "no reader for the draft KV ring"
-        self.mla_dcp_window_verify.draft_kv_ring = ring
+        """Read a DFLASH MLA draft's window keys from its per-request KV ring: by
+        position in ROCm's DCP window verify, else through the window rail."""
+        if self.mla_dcp_window_verify is not None:
+            self.mla_dcp_window_verify.draft_kv_ring = ring
+            return
+        # A ring lays out one pool of rows: one window, no sub-pool of its own.
+        assert (
+            self.dcp_size == 1
+            and len(self.window_lengths) == 1
+            and not self.window_write_sub_pools
+        ), "no reader for the draft KV ring"
+        self.draft_kv_ring = ring
+        # Every layer of a ring's draft is windowed: no full-context stream.
+        self.verify_reads_window_kv_only = True
 
     def init_forward_metadata(self, forward_batch: ForwardBatch):
         """Init auxiliary variables for triton attention backend."""
@@ -1333,10 +1360,12 @@ class TritonAttnBackend(AttentionBackend):
         )
 
         if kv_indices_buf is None:
-            # The DCP window verify packs no rail (2.25 GiB a rank for K3.1's draft).
-            rail_tokens = (
-                0 if self.mla_dcp_window_verify is not None else max_num_tokens
+            # The DCP window verify packs no rail (2.25 GiB a rank for K3.1's draft);
+            # a draft KV ring is read through the window rail alone.
+            reads_no_rail = (
+                self.mla_dcp_window_verify is not None or self.draft_kv_ring is not None
             )
+            rail_tokens = 0 if reads_no_rail else max_num_tokens
             self.cuda_graph_kv_indices = torch.zeros(
                 (rail_tokens * self.max_context_len),
                 dtype=torch.int64,

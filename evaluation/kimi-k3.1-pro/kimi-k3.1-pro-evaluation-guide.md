@@ -16,6 +16,9 @@ and in the logs. The [enablement record](kimi-k3.1-pro-enablement.md) has what
 each part of a layer runs, what was changed in each repository and why, and
 the kernel measurements.
 
+Decoding is speculative by default: DFLASH with the draft model
+`RadixArk/Kimi-K3.1-Dflash2-Preview` (section 5).
+
 ## 1. Prepare docker image
 
 ### gfx942
@@ -25,7 +28,13 @@ docker run -it --name kimi-k31-gfx942 --ipc=host --network=host --privileged --s
 ```
 
 The image has ROCm 10.0.0, torch 2.11.0 and triton 3.8.0. Everything below runs
-inside the container and expects the checkpoint at `/models/Kimi-K3.1-Pro`.
+inside the container and expects the checkpoint at `/models/Kimi-K3.1-Pro` and
+the DFLASH draft, 5.6 GB, at `/models/Kimi-K3.1-Dflash2-Preview`:
+
+```bash
+hf download RadixArk/Kimi-K3.1-Dflash2-Preview --local-dir /models/Kimi-K3.1-Dflash2-Preview
+```
+
 The last two `-v` mounts give the container the docker of the host. Only the
 DeepSWE test of section 4 uses it; without that test they can be left out.
 
@@ -139,12 +148,11 @@ python3 -m pip list | grep -E "^(sglang|sglang-kernel|amd-aiter|flydsl|pyhip) "
 python3 -c "import sglang, aiter, flydsl, pyhip.contrib.flydsl.a8w4; print(sglang.__version__, flydsl.__version__)"
 ```
 
-Expected, at the branch heads of 2026-12-11: sglang
-`0.0.0.dev22864+g365809c7a.d<install date>`, sglang-kernel 0.4.11, amd-aiter
-`0.1.1.dev4824+g3e84e1616`, flydsl 0.5.5 and pyhip `1.0.1.dev449+g308233811`.
-The development versions end in the commit they were built from. The second
-command prints the sglang and FlyDSL versions, and fails if the pyhip package
-that AITER's backend imports is missing.
+Expected: sglang-kernel 0.4.11, flydsl 0.5.5, and development versions of
+sglang, amd-aiter and pyhip that carry the commit they were built from after
+`+g`, the heads of the three branches. The second command prints the sglang and FlyDSL
+versions, and fails if the pyhip package that AITER's backend imports is
+missing.
 
 ## 3. Serve the full model on 8 GPUs
 
@@ -171,8 +179,8 @@ cd /workspace/sglang/evaluation/kimi-k3.1-pro
 The defaults are all 8 GPUs, TP8, the full model and W4A8 experts. The server
 stays in the foreground and copies its log to `logs/`; send requests from a
 second shell. It is up when it logs `The server is fired up and ready to roll!`.
-The first start takes about 18 minutes, because AITER and FlyDSL build their
-kernels while the decode graphs are captured; a later start takes about 4. The
+The first start takes about 20 minutes, because AITER and FlyDSL build their
+kernels while the decode graphs are captured; a later start takes about 5. The
 settings are environment variables:
 
 | Variable | Default | Meaning |
@@ -183,6 +191,10 @@ settings are environment variables:
 | `LOG_DIR` | `logs/` next to the script | where the server log goes |
 | `EXTRA_ARGS` | empty | appended to the `sglang serve` command; a repeated flag overrides the launcher's |
 | `SGLANG_ADMIN_API_KEY` | `kimi-k31-admin` | the server's admin key |
+| `DFLASH` | `1` | decoding: `1` speculative, with DFLASH (section 5), `0` one token at a time |
+| `DRAFT_MODEL_PATH` | `/models/Kimi-K3.1-Dflash2-Preview` | the DFLASH draft's checkpoint directory |
+| `PREFILL_DECODE_INTERVAL` | `5`, or `16` with `DFLASH=0` | decode steps between two prefill batches; a DFLASH step gives about 3 tokens per request |
+| `SGLANG_ENABLE_DFLASH_DRAFT_KV_RING` | `1` | the draft's KV cache: `1` holds one attention window per request, `0` a row for every token of the target's KV cache |
 | `AITER_USE_PYHIP_A8W4_MOE` | `1` | which AITER kernels run the W4A8 experts: `1` its pyhip backend, `0` its own |
 | `SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_ROUTED_FRONT` | `1` | MoE in prefill calls of 4096 or more tokens: `1` runs the router and the experts' input projection on each rank's 1/8 of the rows, `0` on all of them |
 | `SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_STREAM` | `1` | the same calls: `1` leaves the MoE output on each rank's rows until the next layer has read it, `0` gathers it in every layer |
@@ -199,7 +211,7 @@ AITER lays the expert weights out at load for one of its two kernel sets, so
   running requests the two are within 0.5 ms of each other.
 
 The last three switches speed up prefill and leave decode as it is. SGLang's own
-default for them is `0`; the launcher turns them on. Total token throughput at
+default for them and for the draft KV ring is `0`; the launcher turns them on. Total token throughput at
 0% cached against the same server with the switch at `0`, for 32K and 128K input
 and 1K output ([enablement record](kimi-k3.1-pro-enablement.md), section 13.4):
 
@@ -234,9 +246,9 @@ What limits a benchmark:
 - Running requests: 50, which is what the 150 KDA state slots allow at 3 slots
   per running request. SGLang lowers a larger `--max-running-requests` to 50
   with a warning.
-- The KV cache: 1,221,568 tokens (memory budget below), enough for 8 requests
-  of 128K input and 2K output tokens at once. Requests that do not fit wait in
-  the queue.
+- The KV cache: 1,089,728 tokens, or 1,221,568 with `DFLASH=0` (memory budget
+  below), enough for 8 requests of 128K input and 2K output tokens at once.
+  Requests that do not fit wait in the queue.
 - Cached prefixes: a state slot that a running request holds cannot keep a
   cached prefix. With 8 running requests 126 slots are left for prefixes; with
   50 none is, and the prefixes of earlier requests are evicted.
@@ -244,15 +256,21 @@ What limits a benchmark:
 For more than 50 running requests raise the state pool with the two limits, by
 3 slots per request, for example
 `EXTRA_ARGS="--max-running-requests 64 --cuda-graph-max-bs-decode 64 --max-mamba-cache-size 192"`.
-The 42 added slots take 2.2 GB per GPU from the KV cache, about 0.14 M tokens.
+That takes about 2.8 GB per GPU from the KV cache, 0.17 M tokens; with
+`DFLASH=0` 2.2 GB, 0.14 M tokens.
 
 The launcher is the MI355X Low-Latency recipe of the cookbook page
 (`docs/cookbook/autoregressive/Moonshotai/Kimi-K3.1-Pro.mdx`), which has no
-gfx942 recipe, with four differences: the parts that do nothing on gfx942 are
-left out, it admits 50 running requests where the recipe has 4, it passes
-`--mem-fraction-static 0.90` where the recipe has 0.85, and it sets
-`SGLANG_ROCM_RUNTIME_RESERVE_GB=10` where the recipe has 6 (memory budget
-below for the last two).
+gfx942 recipe, with these differences:
+
+- The parts that do nothing on gfx942 are left out.
+- It admits 50 running requests where the recipe has 4.
+- `--mem-fraction-static` is 0.905, or 0.90 with `DFLASH=0`, where the recipe
+  has 0.85, and `SGLANG_ROCM_RUNTIME_RESERVE_GB` is 10 where the recipe has 6
+  (memory budget below).
+- DFLASH verifies blocks of 5 tokens where the recipe has 8, with
+  `--prefill-decode-interval 5` where the recipe has 16 (section 5).
+
 It also spells out `--page-size 64` and `--hybrid-cache-checkpoints-level 2`,
 the values SGLang takes for this model without the flags, because the prefix
 cache follows from them.
@@ -269,19 +287,22 @@ Check these lines, in the order they appear. The log's GB are GiB.
 | Log line | What to check |
 |:---|:---|
 | `Setting KV cache dtype to fp8_e4m3 for Kimi-K3.1.` | the KV cache is FP8: SGLang sets it for this model and rejects any other `--kv-cache-dtype` |
+| `DFLASH draft KV ring: on.` | the draft keeps one attention window of KV per request |
 | `[AR] Using AiterCustomAllreduce (AMD default)` | all-reduce runs on AITER for buffers up to 64 MiB, on RCCL above |
 | `[aiter] Custom allreduce rank 0: ... cutoffs AR 67108864 (...), AG 2097152, RS 67108864 (...) bytes.` | the size up to which AITER runs each collective. `AG 2097152`: the all-gathers of a prefill, above 2 MiB per rank, run on RCCL |
 | `Load weight begin. avail mem=...` | 248.5 to 249.0 GB, of the 256 GB of an MI325X |
-| `Load weight end. ... mem usage=...` | weights per GPU: 195.99 GB |
-| `Mamba Cache is allocated. ... conv_state size: ..., ssm_state size: ...` | the KDA state pool: 0.27 GB and 7.63 GB for the launcher's 150 slots |
-| `KV Cache is allocated. dtype: torch.float8_e4m3fnuz, #tokens: ...` | the token capacity of the KV cache: 1221568 tokens in 19.33 GB |
+| `Load weight end. ... mem usage=...` | weights per GPU: 195.99 GB, then 1.76 GB for the draft |
+| `Mamba Cache is allocated. ... conv_state size: ..., ssm_state size: ...` | the KDA state pool: 0.27 GB and 7.63 GB for the launcher's 150 slots, and 0.45 GB of `intermediate_conv_window_cache` with DFLASH |
+| `GDN ReplaySSM ring buffers allocated (record_len=8, ...)` | the record that takes the KDA state back to the last accepted token: 1.43 GB in all |
+| `KV Cache is allocated. dtype: torch.float8_e4m3fnuz, #tokens: ...` | the token capacity of the KV cache: 1089728 tokens in 17.25 GB, or 1221568 in 19.33 GB with `DFLASH=0`; then 52544 rows in 0.14 GB for the draft |
 | `KDA kernel dispatcher: decode=TritonKDAKernel, ...` | the KDA backend. On gfx942 its prefill runs AITER's FlashKDA (the next line) and its decode runs SGLang's fused HIP kernel, which has no log line of its own |
 | `KDA prefill runs AITER's FlashKDA (gfx942).` | every prefill batch runs KDA on AITER's FlashKDA kernels, which are compiled at this point. A warning in its place means the AITER checkout does not have them, and prefill runs the slower Triton `chunk_kda` kernels |
 | `[dense-decode] DSA dual-graph enabled` | DSA decode has its dense and its sparse graph |
+| `KDA chain verify: HIP kda_verify_gfx950, 5 tokens` | DFLASH verifies the KDA layers with one HIP kernel per layer |
 | `[aiter] [fused_moe] using pyhip a8w4_moe '...' for ('gfx942', 3584, 384, 896, 16, 'situv2')` | W4A8 experts on AITER's pyhip backend. Once per rank for each kernel config, at the first expert call that uses it |
 | `[aiter] import [module_deepgemm_opus] under ...` | the BF16 GEMM rows for this model are in use: AITER loaded the kernels they name |
-| `Capture target decode CUDA graph end. bs=[1, 2, 4, 8, 12, 16, 24, 32, 40, 48, 50], ... mem usage=...` | the decode graphs for up to 50 running requests, and the memory they took: 0.82 GB |
-| `max_total_num_tokens=1221568, ..., max_running_requests=50, context_len=1048576, ...` | the KV cache capacity in tokens and the limit on running requests |
+| `Capture target verify CUDA graph end. bs=[1, 2, 3, ..., 48, 50], ... mem usage=...` | the decode graphs for up to 50 running requests, and the memory they took: 3.38 GB; a second line for the draft's, 0.20 GB. With `DFLASH=0` one line, `Capture target decode ...`: 0.82 GB |
+| `max_total_num_tokens=1089728, ..., max_running_requests=50, context_len=1048576, ...` | the KV cache capacity in tokens and the limit on running requests |
 | `DSA indexer: prefill logits/top-k rows split across attn-TP (tp=8) for extends of at least 1024 rows` | each rank scores its share of a prefill's rows in the DSA indexer, an eighth of the scoring work. Logged after startup, once per rank, at the first prefill batch of 1024 tokens or more with a sequence longer than 2048 tokens |
 
 With `AITER_USE_PYHIP_A8W4_MOE=0` the `fused_moe` line is absent and AITER
@@ -303,27 +324,28 @@ logged for every BF16 GEMM shape AITER has no row for, which is most of them.
 Per GPU, in the GiB that the server log calls GB, on the rank with the least
 memory; the others have up to 0.4 GB more.
 
-| Per GPU | GB |
-|:---|---:|
-| HBM of an MI325X, [AMD's specification](https://www.amd.com/en/products/accelerators/instinct/mi300/mi325x.html) | 256 |
-| Available when the weight load begins | 248.5 |
-| Weights | 196.0 |
-| Kept outside weights and pools by `--mem-fraction-static 0.90` | 24.9 |
-| KDA state pool, 150 slots | 7.9 |
-| KV cache | 19.3 |
+| Per GPU | With DFLASH | `DFLASH=0` |
+|:---|---:|---:|
+| HBM of an MI325X, [AMD's specification](https://www.amd.com/en/products/accelerators/instinct/mi300/mi325x.html) | 256 | 256 |
+| Available when the weight load begins | 248.5 | 248.5 |
+| Weights | 196.0 | 196.0 |
+| DFLASH draft: 1.76 of weights, 0.14 of KV | 1.9 | |
+| Kept outside weights and pools by `--mem-fraction-static`, 0.905 and 0.90 | 23.6 | 24.9 |
+| KDA state pool, 150 slots; with DFLASH also the 1.43 of the record that takes the state back and 0.45 of conv windows | 9.8 | 7.9 |
+| KV cache | 17.3 | 19.3 |
 
-The fraction applies to the memory available when the weight load begins: 0.10
-of 248.5 GB stay outside the weights and the pools, for activations and graphs.
-The KV cache costs 17 KB per token, 708 bytes for each of the 24 DSA layers, so
-its 19.33 GB hold 1,221,568 tokens (`max_total_num_tokens`), shared by all
-requests and the prefix cache. Each 0.01 of the fraction moves 2.5 GB, about
-0.16 M tokens, between that room and the KV cache; `EXTRA_ARGS` changes it.
-With the recipe's 0.85 the cache holds about 0.43 M tokens, 3 requests of 128K.
+The fraction applies to the memory available when the weight load begins: 0.095
+or 0.10 of 248.5 GB stay outside the weights and the pools, for activations and
+graphs. The KV cache costs 17 KB per token, 708 bytes for each of the 24 DSA
+layers, so its 17.25 GB hold 1,089,728 tokens (`max_total_num_tokens`), shared
+by all requests and the prefix cache; 8 requests of 128K input and 2K output
+take 1,064,960. Each 0.01 of the fraction moves 2.5 GB, about 0.16 M tokens,
+between that room and the KV cache; `EXTRA_ARGS` changes it.
 
-Of the 24.9 GB kept outside, the decode graphs take 0.82 GB. In the 128K
-groups of the performance test, the driver's counters of the fullest GPU, read
-every second, showed about 10 GB free most of the time and 6.8 GB at the
-lowest reading; they count the blocks torch keeps cached as used.
+Of the 23.6 GB kept outside, the graphs take 3.6 GB. In the 128K groups of the
+performance test, the driver's counters of the fullest GPU, read every second,
+showed about 9 GB free most of the time and 2.5 GB at the lowest reading;
+they count the blocks torch keeps cached as used.
 
 The launcher's `SGLANG_ROCM_RUNTIME_RESERVE_GB=10` caps what torch holds on a
 GPU, in use and cached together, at 245.98 GB, 10 GB less than the HBM; with
@@ -359,7 +381,7 @@ takes about 40 seconds. Expected:
 | Case | Images | Question | Answer |
 |:---|:---|:---|:---|
 | `text_only` | none | What is 17 + 25? Reply with just the number. | `42` |
-| `single_image` | `man_ironing_on_back_of_suv.png` | Describe this image in a sentence. | names the ironing and the vehicle, for example "A man in a yellow shirt irons clothes on an ironing board attached to the back of a yellow SUV on a city street as a taxi passes by." |
+| `single_image` | `man_ironing_on_back_of_suv.png` | Describe this image in a sentence. | names the ironing and the vehicle, for example "A man in a yellow shirt irons clothes on a board attached to the back of a yellow SUV on a city street as another taxi passes by." |
 | `two_images` | `man_ironing_on_back_of_suv.png`, `sgl_logo.png` | I have two very different images. Please describe them. | describes both: the man ironing behind the SUV, and the "SGL" logo |
 | `ocr` | `ocr-text.png` | Reply with exactly the title at the top of the image. | `SGLang Documentation` |
 | `stream_image` | `sgl_logo.png` | Which three letters does this logo show? Reply with just the letters. | `SGL`, streamed |
@@ -370,34 +392,32 @@ the two descriptions changes from run to run: the requests use the model
 card's sampling, temperature 1.0 and top-p 0.95.
 
 <details>
-<summary>Complete output of the run of 2026-12-09, for reference (<code>logs/test_multimodal.log</code>)</summary>
+<summary>Complete output of the run of 2026-12-24, with DFLASH, for reference (<code>logs/test_multimodal.log</code>)</summary>
 
 ```text
-[PASS] text_only: prompt_tokens=99 reasoning_chars=104 1.6s
+[PASS] text_only: prompt_tokens=99 reasoning_chars=134 4.3s
   images: none
   question: What is 17 + 25? Reply with just the number.
   answer:
     42
-[PASS] single_image: prompt_tokens=394 image_tokens=302 reasoning_chars=804 7.9s
+[PASS] single_image: prompt_tokens=394 image_tokens=302 reasoning_chars=988 4.2s
   images: man_ironing_on_back_of_suv.png
   question: Describe this image in a sentence.
   answer:
-    A man in a yellow shirt irons clothes on an ironing board attached to the back of a yellow SUV on a city street as a taxi passes by.
-[PASS] two_images: prompt_tokens=2643 reasoning_chars=3887 22.5s
+    A man in a yellow shirt irons clothes on a board attached to the back of a yellow SUV on a city street as another taxi passes by.
+[PASS] two_images: prompt_tokens=2643 reasoning_chars=5230 24.4s
   images: man_ironing_on_back_of_suv.png, sgl_logo.png
   question: I have two very different images. Please describe them.
   answer:
-    1. **Street photograph:** A bald man in a yellow long-sleeved shirt irons a blue garment on an ironing board rigged to the back of a yellow SUV. He appears to be balancing at the rear of the vehicle in a busy downtown street. A motion-blurred yellow taxi passes on the left, while tall buildings and colorful banners fill the background, giving the scene a humorous, chaotic feel.
+    1. **Street photograph:** A balding man in a yellow long-sleeved shirt irons a blue garment on an ironing board rigged to the rear of a yellow SUV. He appears to be riding on the back of the vehicle in an unusual “extreme ironing” stunt. A motion-blurred yellow taxi passes on the left, while tall buildings, trees, and colorful banners fill the city background.
 
-    2. **Logo graphic:** A wide digital logo spells **“SGL”** in large, slanted serif letters. The **S** and **G** are orange, while the **L** is pale peach; all have thick dark-red outlines and layered drop shadows. To the left is a matching network-style icon connecting two circular nodes to a rounded square containing a **`</>`** coding symbol. The design uses a warm orange, red, and cream palette against a black background.
-
-    Overall, the first is a candid, comedic real-world scene, while the second is a polished technology-themed illustration.
-[PASS] ocr: prompt_tokens=420 reasoning_chars=197 1.5s
+    2. **Digital logo:** A wide, vector-style graphic displays the letters **“SGL”** in large, rounded shapes. The **S** and **G** are orange with thick dark-red outlines, while the **L** is pale peach. Offset shadows give the letters a layered, three-dimensional appearance. To the left is a branching-node icon connected to a rounded box containing `</>`, suggesting coding or version control. The design sits on a white background.
+[PASS] ocr: prompt_tokens=420 reasoning_chars=109 0.7s
   images: ocr-text.png
   question: Reply with exactly the title at the top of the image.
   answer:
     SGLang Documentation
-[PASS] stream_image: prompt_tokens=2344 reasoning_chars=157 1.5s
+[PASS] stream_image: prompt_tokens=2344 reasoning_chars=319 1.4s
   images: sgl_logo.png
   question: Which three letters does this logo show? Reply with just the letters.
   answer:
@@ -420,8 +440,8 @@ from ModelScope. `./run_gpqa.sh --limit 8` answers only the first 8, to check
 the setup.
 
 EvalScope ends with its `Overall report table` and `Overall perf table`.
-Expected, from a run of 2026-12-22 that was the first load of a freshly started
-server (the report file has 0.9394):
+Expected, from a run of 2026-12-23 that was the first load of a freshly started
+server, with DFLASH:
 
 | Model | Dataset | Metric | Subset | Num | Correct | Score |
 |:---|:---|:---|:---|---:|---:|---:|
@@ -429,16 +449,16 @@ server (the report file has 0.9394):
 
 | Model | Dataset | Num | Avg Lat | Avg TTFT | Avg TPOT | Avg Thpt | Avg In | Avg Out |
 |:---|:---|---:|---:|---:|---:|---:|---:|---:|
-| Kimi-K3.1-Pro | GPQA-Diamond | 198 | 242.27 s | 1989.8 ms | 39.6 ms | 27.61 tok/s | 344 | 6690 |
+| Kimi-K3.1-Pro | GPQA-Diamond | 198 | 151.01 s | 2597.2 ms | 25.5 ms | 39.08 tok/s | 344 | 5901 |
 
 The official score is 94.2. The answers are sampled at temperature 1.0, so the
-score changes from run to run. The run took 64 minutes 30 seconds, for 1.32 M
-generated tokens. Half of the answers are shorter than 2,400 tokens, but eight
-were longer than 32,000; one of them repeated itself up to the `max_tokens`
-limit of 131,072 and counts as wrong. The duration follows the longest answers.
-`Avg TTFT` includes the first batch of a freshly started server, which waits
-about 9 s once; on a server that has already served long prompts it is about
-0.55 s.
+score changes from run to run; with `DFLASH=0` the same questions gave 181 to
+186 in six runs. The run took 27 minutes 23 seconds, for 1.17 M generated
+tokens. Half of the answers are shorter than 2,400 tokens, but eight were longer
+than 32,000, the longest 90,540. The duration follows the longest answers.
+`Avg TTFT` includes the first batch of a freshly started server, 31 requests
+that wait about 14 s once; the median is 0.39 s. A decode step gave a request
+2.92 tokens on average (`accept len` in the server log).
 
 EvalScope writes the files of a run to `logs/gpqa/<timestamp>/`: the answers
 with their reasoning in `predictions/`, the score of each question in
@@ -482,19 +502,29 @@ top-p 0.95). A task counts when all of its hidden tests pass.
 - `API_URL` changes the address at which the task containers call the
   server: `http://172.17.0.1/v1`, the docker bridge of the host.
 
-EvalScope ends with its `Overall report table`. The run of 2026-12-14, on a
-fresh install:
+EvalScope ends with its `Overall report table`. A task that ends without a
+result is left out of the score (`score computed from 108/113 successful
+samples; 5 errored`), for example when the registry refuses the pull of its
+image (`toomanyrequests: Rate exceeded`). To run only the tasks without a
+result and get the score of all, continue the run:
+
+```bash
+./run_deepswe.sh --use-cache "$PWD/logs/deepswe/<timestamp>"
+```
+
+The run of 2026-12-23, on a fresh install, with DFLASH, continued on 2026-12-24:
 
 | Tasks with a result | Passed | Score |
 |---:|---:|---:|
-| 110 | 86 | 78.2% |
+| 113 | 84 | 74.3% |
 
-The score is that of one run, which took 7 h 28 min. Three tasks ended
-without a result and are left out of it (`score computed from 110/113
-successful samples; 3 errored`): the registry refused the pull of their
-images (`toomanyrequests: Rate exceeded`). With the three counted as failed,
-the score is 86 / 113 = 76.1%. The model card's 75.5 was measured with
-Claude Code as the agent.
+The run itself took 4 h 27 min and passed 79 of 108 (73.2%); the pull of five
+images was refused. These five tasks ran a day later on the same code, again on
+a fresh install, in 20 minutes, and all five passed. A decode step gave a
+request 2.75 tokens on average.
+
+The model card's 75.5 was measured with Claude
+Code as the agent.
 
 The files of a run are in `logs/deepswe/<timestamp>/`: the report in
 `reports/`, and in `deep_swe_jobs/<task>/<trial>/` the agent's trajectory
@@ -542,42 +572,42 @@ row includes the stall.
 
 | ISL/OSL | Target cache | Actual cache | TTFT mean (s) | TTFT P90 (s) | TPOT mean (ms) | TPOT P90 (ms) | TPOT P99 (ms) | Output tok/s | Total tok/s |
 |:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| 32K/512 | 0% | 0.2% | 6.95 | 7.65 | 62.8 | 66.9 | 67.6 | 104.1 | 6785.6 |
-| 32K/512 | 30% | 30.0% | 4.70 | 5.47 | 51.7 | 54.1 | 55.3 | 130.7 | 8515.2 |
-| 32K/512 | 60% | 60.0% | 2.20 | 3.36 | 41.3 | 42.7 | 42.8 | 174.5 | 11374.8 |
-| 32K/512 | 90% | 89.8% | 1.34 | 2.51 | 29.3 | 30.9 | 31.1 | 248.1 | 16171.2 |
-| 32K/1K | 0% | 0.2% | 6.93 | 9.17 | 45.1 | 49.2 | 50.6 | 153.4 | 5074.7 |
-| 32K/1K | 30% | 30.0% | 4.59 | 5.43 | 38.8 | 39.9 | 40.1 | 184.0 | 6088.7 |
-| 32K/1K | 60% | 60.0% | 2.18 | 3.29 | 33.6 | 34.3 | 34.4 | 223.1 | 7381.3 |
-| 32K/1K | 90% | 89.8% | 1.31 | 2.55 | 27.6 | 28.4 | 28.4 | 275.9 | 9127.6 |
-| 32K/2K | 0% | 0.2% | 7.04 | 10.26 | 35.5 | 36.6 | 38.1 | 204.6 | 3487.0 |
-| 32K/2K | 30% | 30.0% | 4.67 | 5.46 | 32.4 | 33.2 | 33.3 | 230.2 | 3922.6 |
-| 32K/2K | 60% | 60.0% | 2.19 | 3.34 | 29.8 | 30.2 | 30.2 | 259.0 | 4414.1 |
-| 32K/2K | 90% | 89.8% | 1.32 | 2.74 | 26.8 | 27.3 | 27.3 | 291.1 | 4961.3 |
-| 64K/512 | 0% | 0.1% | 12.63 | 14.65 | 104.0 | 114.9 | 117.6 | 61.7 | 7967.1 |
-| 64K/512 | 30% | 30.0% | 7.85 | 9.98 | 81.0 | 85.1 | 85.2 | 82.4 | 10637.3 |
-| 64K/512 | 60% | 60.0% | 4.82 | 7.44 | 57.2 | 60.2 | 60.2 | 119.2 | 15396.8 |
-| 64K/512 | 90% | 89.9% | 1.75 | 3.14 | 33.6 | 35.1 | 35.1 | 214.2 | 27673.5 |
-| 64K/1K | 0% | 0.1% | 12.54 | 15.32 | 65.2 | 68.7 | 71.6 | 102.4 | 6666.0 |
-| 64K/1K | 30% | 30.0% | 7.73 | 9.62 | 53.5 | 55.6 | 55.7 | 130.1 | 8466.8 |
-| 64K/1K | 60% | 60.0% | 4.88 | 6.84 | 41.6 | 43.2 | 43.2 | 171.5 | 11161.9 |
-| 64K/1K | 90% | 89.9% | 1.72 | 3.13 | 29.9 | 30.7 | 30.7 | 252.4 | 16426.5 |
-| 64K/2K | 0% | 0.1% | 12.62 | 14.67 | 45.7 | 48.4 | 49.0 | 153.5 | 5072.6 |
-| 64K/2K | 30% | 30.0% | 7.75 | 9.72 | 39.9 | 40.9 | 40.9 | 182.4 | 6026.4 |
-| 64K/2K | 60% | 60.0% | 4.86 | 6.76 | 33.9 | 34.7 | 34.7 | 219.7 | 7259.3 |
-| 64K/2K | 90% | 89.9% | 1.69 | 3.45 | 28.0 | 28.5 | 28.5 | 276.6 | 9139.7 |
-| 128K/512 | 0% | 0.0% | 63.98 | 63.64 | 113.9 | 117.8 | 118.0 | 32.9 | 8452.7 |
-| 128K/512 | 30% | 30.0% | 29.93 | 27.70 | 116.6 | 122.0 | 122.0 | 45.2 | 11619.5 |
-| 128K/512 | 60% | 60.0% | 10.37 | 11.94 | 89.3 | 94.2 | 95.5 | 72.4 | 18629.0 |
-| 128K/512 | 90% | 90.0% | 2.47 | 4.02 | 42.8 | 44.2 | 44.3 | 167.2 | 42987.2 |
-| 128K/1K | 0% | 0.0% | 23.82 | 26.18 | 105.5 | 112.1 | 112.3 | 61.5 | 7944.6 |
-| 128K/1K | 30% | 30.0% | 16.25 | 19.11 | 82.2 | 86.7 | 86.7 | 80.8 | 10433.8 |
-| 128K/1K | 60% | 60.0% | 10.36 | 11.90 | 58.0 | 61.3 | 61.5 | 116.5 | 15041.7 |
-| 128K/1K | 90% | 90.0% | 2.44 | 3.79 | 34.6 | 35.3 | 35.4 | 215.6 | 27833.5 |
-| 128K/2K | 0% | 0.0% | 24.01 | 26.89 | 66.2 | 69.6 | 69.7 | 101.8 | 6623.0 |
-| 128K/2K | 30% | 30.0% | 16.13 | 19.89 | 54.5 | 56.7 | 56.7 | 127.3 | 8280.1 |
-| 128K/2K | 60% | 60.0% | 10.33 | 11.77 | 42.4 | 44.0 | 44.2 | 167.8 | 10914.2 |
-| 128K/2K | 90% | 90.0% | 2.46 | 3.93 | 30.6 | 31.0 | 31.0 | 251.1 | 16333.0 |
+| 32K/512 | 0% | 0.2% | 6.28 | 10.28 | 48.4 | 59.5 | 67.4 | 130.7 | 8514.8 |
+| 32K/512 | 30% | 30.0% | 3.91 | 7.22 | 36.0 | 42.4 | 49.1 | 180.6 | 11768.3 |
+| 32K/512 | 60% | 60.0% | 2.18 | 4.07 | 26.8 | 32.5 | 37.1 | 254.8 | 16608.0 |
+| 32K/512 | 90% | 89.8% | 0.86 | 1.88 | 18.0 | 21.6 | 23.9 | 395.7 | 25790.5 |
+| 32K/1K | 0% | 0.2% | 6.10 | 9.75 | 29.7 | 35.3 | 44.7 | 221.4 | 7326.6 |
+| 32K/1K | 30% | 30.0% | 3.55 | 4.33 | 25.3 | 29.8 | 34.9 | 274.4 | 9077.9 |
+| 32K/1K | 60% | 60.0% | 1.96 | 2.93 | 20.1 | 23.1 | 25.5 | 359.2 | 11885.2 |
+| 32K/1K | 90% | 89.8% | 0.83 | 1.89 | 15.5 | 17.9 | 19.6 | 476.0 | 15750.2 |
+| 32K/2K | 0% | 0.2% | 5.16 | 7.34 | 22.7 | 26.9 | 32.4 | 310.2 | 5286.3 |
+| 32K/2K | 30% | 30.0% | 3.68 | 7.15 | 19.9 | 23.5 | 29.8 | 355.4 | 6057.0 |
+| 32K/2K | 60% | 60.0% | 1.93 | 3.47 | 16.9 | 19.6 | 21.8 | 434.6 | 7407.2 |
+| 32K/2K | 90% | 89.8% | 0.75 | 1.81 | 14.6 | 16.1 | 17.7 | 524.6 | 8941.4 |
+| 64K/512 | 0% | 0.1% | 13.15 | 17.71 | 74.8 | 89.0 | 95.2 | 79.2 | 10229.6 |
+| 64K/512 | 30% | 30.0% | 8.03 | 13.52 | 58.4 | 67.7 | 73.5 | 107.0 | 13823.8 |
+| 64K/512 | 60% | 60.0% | 4.34 | 7.42 | 40.9 | 49.8 | 57.0 | 160.3 | 20701.4 |
+| 64K/512 | 90% | 89.9% | 1.46 | 2.43 | 20.7 | 24.6 | 28.0 | 331.6 | 42836.9 |
+| 64K/1K | 0% | 0.1% | 11.03 | 13.68 | 46.9 | 54.5 | 59.0 | 137.7 | 8959.8 |
+| 64K/1K | 30% | 30.0% | 7.73 | 13.01 | 36.4 | 43.9 | 48.9 | 180.6 | 11754.0 |
+| 64K/1K | 60% | 60.0% | 4.46 | 6.17 | 26.9 | 32.0 | 33.1 | 252.5 | 16432.4 |
+| 64K/1K | 90% | 89.9% | 1.23 | 2.33 | 17.3 | 19.9 | 22.1 | 421.3 | 27419.4 |
+| 64K/2K | 0% | 0.1% | 10.78 | 17.69 | 30.8 | 35.2 | 40.7 | 219.2 | 7243.0 |
+| 64K/2K | 30% | 30.0% | 6.76 | 8.84 | 25.9 | 29.7 | 39.8 | 268.4 | 8868.5 |
+| 64K/2K | 60% | 60.0% | 4.08 | 6.91 | 21.0 | 24.2 | 28.5 | 339.7 | 11225.6 |
+| 64K/2K | 90% | 89.9% | 1.21 | 2.21 | 15.6 | 17.3 | 19.1 | 478.6 | 15814.0 |
+| 128K/512 | 0% | 0.0% | 48.12 | 55.08 | 96.1 | 111.6 | 123.8 | 41.5 | 10662.5 |
+| 128K/512 | 30% | 30.0% | 21.61 | 25.43 | 95.3 | 113.8 | 121.5 | 57.7 | 14846.1 |
+| 128K/512 | 60% | 60.0% | 9.90 | 14.23 | 66.9 | 79.8 | 87.5 | 92.1 | 23689.9 |
+| 128K/512 | 90% | 90.0% | 2.76 | 6.14 | 27.9 | 34.9 | 38.3 | 235.9 | 60661.1 |
+| 128K/1K | 0% | 0.0% | 23.78 | 35.30 | 79.0 | 90.7 | 98.1 | 77.8 | 10048.6 |
+| 128K/1K | 30% | 30.0% | 16.19 | 25.15 | 59.9 | 68.8 | 75.6 | 104.7 | 13514.2 |
+| 128K/1K | 60% | 60.0% | 10.01 | 16.26 | 40.5 | 50.0 | 54.1 | 158.3 | 20439.0 |
+| 128K/1K | 90% | 90.0% | 2.28 | 3.34 | 21.4 | 24.7 | 27.8 | 333.6 | 43060.7 |
+| 128K/2K | 0% | 0.0% | 21.59 | 29.67 | 48.5 | 58.2 | 74.3 | 133.7 | 8698.4 |
+| 128K/2K | 30% | 30.0% | 14.33 | 22.79 | 38.8 | 45.3 | 56.6 | 172.5 | 11223.0 |
+| 128K/2K | 60% | 60.0% | 9.07 | 15.13 | 28.4 | 33.6 | 41.1 | 241.5 | 15709.7 |
+| 128K/2K | 90% | 90.0% | 2.17 | 3.24 | 18.1 | 20.2 | 26.5 | 399.2 | 25966.7 |
 
 TTFT is the time to the first chunk with text, reasoning included, and TPOT is
 (latency - TTFT) / (output tokens - 1), both taken at the client. The actual
@@ -586,27 +616,20 @@ groups most requests still take their first 64 tokens, which all prompts have
 in common, from the cache. `summary.csv` has the same columns, with the two
 cache columns named `目标 cache` and `实际 cache`.
 
-The table is the default `./run_perf.sh` with NUMA balancing off, measured on
-2026-12-15. The 36 groups, with one warmup per ISL, took 5 hours 33
-minutes.
+The table is the default `./run_perf.sh` against the default launcher, DFLASH
+included, with NUMA balancing off, measured on 2026-12-23 on a fresh install.
+The 36 groups, with one warmup per ISL, took 4 hours 2 minutes. No Triton
+kernel took a second or more to compile after the server was up; such a compile
+is logged as
+`Triton kernel '<name>' took <n> s to compile after serving started`.
 
-A fresh install still compiles a few Triton kernels at their first use after
-the server is up, and logs each one that takes a second or more as
-`Triton kernel '<name>' took <n> s to compile after serving started`. Each of
-the three server starts compiled kernels of the DSA sparse attention during
-its groups, 3.9 to 4.6 s each time. Five of these compiles fell into measured
-groups, and the rows include the stall: 32K/1K, 32K/2K, 64K/512, 64K/1K and
-64K/2K, each with 0% cache.
-
-The decode step takes 25.6 to 26.8 ms at 8 running requests, the median ITL of
-every group but one. TPOT is above it because the prefill chunks of the other
-requests run between a request's decode steps: fewer at a higher cache hit,
-and spread over more tokens at a longer output. At 128K/512 with 0% cache the
-prefill is the bottleneck: with `--prefill-decode-interval 16` the 512 tokens
-of a request last 32 prefill chunks, the prefill of four 128K prompts. Four of
-the 8 requests decode, at a median ITL of 23 ms, while one is in prefill and
-three wait in the queue, and TTFT includes the wait. Reference lines, not
-final: a TPOT mean of 50 ms and a TPOT P90 of 70 ms.
+A decode step gives a request 3.0 to 3.2 tokens (`accept_length` in the results
+in `bench/`), and the median ITL of the groups is 8.7 to 17.7 ms per token. TPOT
+is above it because the prefill chunks of the other requests run between a
+request's decode steps: fewer at a higher cache hit, and spread over more tokens
+at a longer output. At 128K/512 with 0% cache the prefill is the bottleneck:
+three or four of the 8 requests decode, one is in prefill and two or three wait
+in the queue, and TTFT includes the wait.
 
 The benchmark's logs in `bench/` carry one
 `Calling super().encode with {'add_special_tokens': False}` warning per
@@ -623,20 +646,51 @@ cache flush, then 4 profiled requests of 32K input and 16 output tokens at
 concurrency 2, on prompts of the performance test without a shared part.
 `ISL`, `OSL`, `REQUESTS`, `CONCURRENCY` and `WARMUP` change the load, and
 further arguments go to the benchmark. The server writes one trace per TP
-rank to `logs/profile/<time>/traces/`, about 110 MB each at the defaults; open
+rank to `logs/profile/<time>/traces/`, about 130 MB each at the defaults; open
 one in <https://ui.perfetto.dev>.
 
 ## 5. Speculative decoding
 
-Not run on gfx942. Kimi-K3.1-Pro has no NextN layer, so SGLang serves it with
-DFLASH and a separate draft model, `RadixArk/Kimi-K3.1-Dflash2-Preview` (BF16,
-2.78 B parameters, about 5.6 GB). SGLang downloads the draft from Hugging Face,
-or takes a local path. The cookbook's flags for AMD, verified on MI350X and
-MI355X, to pass through `EXTRA_ARGS`:
+The launcher decodes with DFLASH: in each step the draft model proposes 4
+tokens, and the target verifies them with the current token in one forward
+pass. A step gives a request about 3 tokens. The draft,
+`RadixArk/Kimi-K3.1-Dflash2-Preview` (BF16, 2.78 B parameters), is read from
+`DRAFT_MODEL_PATH`. To serve without it:
 
 ```bash
---speculative-algorithm DFLASH --speculative-draft-model-path RadixArk/Kimi-K3.1-Dflash2-Preview --speculative-dflash-block-size 8 --speculative-draft-kv-cache-dtype fp8_e4m3 --speculative-draft-attention-backend triton --enable-linear-replayssm-spec --speculative-use-block-verification
+DFLASH=0 ./launch_tp8_server.sh
 ```
+
+The launcher's flags for it, next to the draft KV ring (section 3):
+
+| Flag | Meaning |
+|:---|:---|
+| `--speculative-algorithm DFLASH`, `--speculative-draft-model-path` | the algorithm and the draft's checkpoint |
+| `--speculative-dflash-block-size 5` | tokens verified per request and step, the block size the draft is configured with; the cookbook's AMD recipe for 1 to 4 requests has 8 |
+| `--speculative-draft-kv-cache-dtype fp8_e4m3`, `--speculative-draft-attention-backend triton` | the draft's KV cache and its attention kernel |
+| `--speculative-use-block-verification` | verifies the tokens of a block jointly, which accepts more of them than one by one |
+| `--enable-linear-replayssm-spec`, `--linear-replayssm-cache-len 8` | takes the KDA state back to the last accepted token from a record of 8 tokens; without it each verified token keeps a whole state, about 13 GB per GPU at 50 running requests |
+| `--prefill-decode-interval 5`, `--mem-fraction-static 0.905` | section 3 |
+
+Against the same code with `DFLASH=0`, on the groups of section 4 with 1K
+output:
+
+| ISL/OSL, cache | Output tok/s | TPOT mean (ms) | TTFT mean (s) | TTFT P90 (s) |
+|:---|---:|---:|---:|---:|
+| 32K/1K, 0% | 167.5 to 221.4 (+32%) | 41.6 to 29.7 | 6.07 to 6.10 | 6.58 to 9.75 |
+| 32K/1K, 90% | 276.6 to 476.0 (+72%) | 27.5 to 15.5 | 1.30 to 0.83 | 2.60 to 1.89 |
+| 128K/1K, 0% | 68.9 to 77.8 (+13%) | 94.1 to 79.0 | 21.27 to 23.78 | 23.39 to 35.30 |
+| 128K/1K, 90% | 222.8 to 333.6 (+50%) | 33.6 to 21.4 | 2.24 to 2.28 | 3.74 to 3.34 |
+
+TTFT P90 rises at 0% cache because requests no longer finish evenly spaced: two
+that finish close together leave the second new prompt waiting for the first.
+
+Requests that a server with DFLASH treats differently:
+
+- `frequency_penalty`, `presence_penalty` and `repetition_penalty` have no
+  effect, and `min_tokens` holds for the first token only. SGLang's main has
+  the fixes (#47020, #51788); this branch does not.
+- `min_p` above 0 and requests for hidden states are rejected.
 
 ## 6. Notes
 
@@ -648,6 +702,7 @@ MI355X, to pass through `EXTRA_ARGS`:
   its pyhip backend serves TP ranks only.
 - W4A8 is enabled on MI325X only; AITER leaves its gfx942 W4A8 kernels off on
   MI300X. An MI300X also has too little memory for the full model at TP8.
+- DFLASH does not start with attention DCP on gfx942.
 - `/v1/responses` is disabled in this install. `pyproject_other.toml` pins
   openai 2.6.1, which lacks a type that endpoint imports. Chat and completions
   are not affected.

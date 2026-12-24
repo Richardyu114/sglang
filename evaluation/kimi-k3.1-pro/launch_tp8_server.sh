@@ -9,6 +9,12 @@
 #   PORT         HTTP port (default 30000)
 #   LOG_DIR      where the server log goes (default: logs/ next to this script)
 #   EXTRA_ARGS   extra sglang serve arguments, appended verbatim
+#   DFLASH       1 (the default) decodes with DFLASH speculation, 0 without it
+#   DRAFT_MODEL_PATH
+#                the DFLASH draft's checkpoint directory
+#                (default /models/Kimi-K3.1-Dflash2-Preview)
+#   PREFILL_DECODE_INTERVAL
+#                decode steps between two prefill batches (default 5, or 16 with DFLASH=0)
 #   SGLANG_ADMIN_API_KEY
 #                the server's admin key (default kimi-k31-admin); see where it is set
 #   AITER_USE_PYHIP_A8W4_MOE
@@ -23,6 +29,8 @@ MODEL_PATH=${MODEL_PATH:-/models/Kimi-K3.1-Pro}
 PORT=${PORT:-30000}
 LOG_DIR=${LOG_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/logs}
 EXTRA_ARGS=${EXTRA_ARGS:-}
+DFLASH=${DFLASH:-1}
+DRAFT_MODEL_PATH=${DRAFT_MODEL_PATH:-/models/Kimi-K3.1-Dflash2-Preview}
 
 num_gpus=$(awk -F, '{print NF}' <<<"${GPUS}")
 if [ "${num_gpus}" != 8 ]; then
@@ -56,6 +64,34 @@ export SGLANG_ENABLE_ROCM_K3_ROW_SHARDED_STREAM=${SGLANG_ENABLE_ROCM_K3_ROW_SHAR
 # Sparse attention of the DSA prefill: 1 runs AITER's FlyDSL kernel, 0 SGLang's Triton
 # kernel. SGLang's default is 0.
 export SGLANG_USE_AITER_FLYDSL_SPARSE_MLA_PREFILL=${SGLANG_USE_AITER_FLYDSL_SPARSE_MLA_PREFILL:-1}
+# DFLASH: a decode step verifies a block of 5 tokens per request. The ring holds one
+# attention window of draft KV per request; SGLang's default for it is 0, and the draft
+# then takes a row for every token of the KV cache.
+# --enable-linear-replayssm-spec takes the KDA state back to the last accepted token by
+# replaying the accepted tokens' inputs, instead of keeping a whole state per verified
+# token (about 13 GB per GPU at 50 requests).
+# --linear-replayssm-cache-len is the length of that record in tokens: a power of two
+# that holds the block. The default of 16 takes 1.4 GB more per GPU.
+# A step gives about 3 tokens per request, so 5 steps between two prefill batches keep
+# the pace that the recipe's 16 have without DFLASH.
+decode_interval=16
+mem_fraction=0.90
+spec_args=()
+if [ "${DFLASH}" != 0 ]; then
+  decode_interval=5
+  mem_fraction=0.905
+  export SGLANG_ENABLE_DFLASH_DRAFT_KV_RING=${SGLANG_ENABLE_DFLASH_DRAFT_KV_RING:-1}
+  spec_args=(
+    --speculative-algorithm DFLASH
+    --speculative-draft-model-path "${DRAFT_MODEL_PATH}"
+    --speculative-dflash-block-size 5
+    --speculative-draft-kv-cache-dtype fp8_e4m3
+    --speculative-draft-attention-backend triton
+    --enable-linear-replayssm-spec
+    --linear-replayssm-cache-len 8
+    --speculative-use-block-verification
+  )
+fi
 # MXFP4 weights x FP8 activations: the MXFP8 values, held as E4M3 FNUZ on gfx942.
 # Needs AITER's gfx942 A8W4 kernels (MI325X only); otherwise the experts run as A16W4.
 export AITER_SITUV2_A8W4=1
@@ -80,8 +116,9 @@ echo "server log: ${log_file}"
 
 # 50 running requests is what the 150 KDA state slots allow, at 3 slots per request;
 # SGLang caps a larger --max-running-requests to that.
-# --mem-fraction-static 0.90 gives a KV cache of 1.2 M tokens, enough for 8 requests
-# of 128K input and 2K output tokens at once; measured, see the guide's memory budget.
+# --mem-fraction-static is 0.905 with DFLASH and 0.90 without it: a KV cache of 1.09 M and
+# 1.22 M tokens, both enough for 8 requests of 128K input and 2K output tokens at once.
+# The guide's memory budget has both.
 # --page-size 64 and --hybrid-cache-checkpoints-level 2 are what SGLang uses for this
 # model without the flags; they are spelled out because the prefix cache follows from
 # them. A cached prefix is a multiple of 64 tokens. Level 2 keeps a KDA state only where
@@ -100,13 +137,13 @@ sglang serve \
   --trust-remote-code \
   --model-path "${MODEL_PATH}" \
   --tp-size 8 \
-  --mem-fraction-static 0.90 \
+  --mem-fraction-static "${mem_fraction}" \
   --chunked-prefill-size 16384 \
   --page-size 64 \
   --max-running-requests 50 \
   --cuda-graph-max-bs-decode 50 \
   --schedule-policy lpm \
-  --prefill-decode-interval 16 \
+  --prefill-decode-interval "${PREFILL_DECODE_INTERVAL:-${decode_interval}}" \
   --max-mamba-cache-size 150 \
   --mamba-radix-cache-strategy extra_buffer_lazy \
   --hybrid-cache-checkpoints-level 2 \
@@ -119,4 +156,5 @@ sglang serve \
   --tool-call-parser kimi_k3 \
   --host 0.0.0.0 \
   --port "${PORT}" \
+  "${spec_args[@]}" \
   ${EXTRA_ARGS} 2>&1 | tee "${log_file}"

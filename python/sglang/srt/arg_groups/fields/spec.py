@@ -187,9 +187,9 @@ class Spec(msgspec.Struct):
             help="(Resolved) A DFLASH draft keeps its KV in a per-request ring of "
             "window + verify-block rows. Off unless "
             "SGLANG_ENABLE_DFLASH_DRAFT_KV_RING=1; then on for an "
-            "all-sliding-window MLA draft on trtllm_mla / cutedsl_mla, and for an "
-            "all-sliding-window MHA draft on trtllm_mha / fa4. Under PD, set it on "
-            "both roles.",
+            "all-sliding-window MLA draft on trtllm_mla / cutedsl_mla, or on triton "
+            "(gfx950 under DCP, gfx942 without DCP), and for an all-sliding-window "
+            "MHA draft on trtllm_mha / fa4. Under PD, set it on both roles.",
             no_cli=True,
             resolvable=True,
         ),

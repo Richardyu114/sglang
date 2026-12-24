@@ -11,6 +11,7 @@ from sglang.srt.disaggregation.utils import draft_kv_ring_row_pairs
 from sglang.srt.environ import envs
 from sglang.srt.mem_cache.memory_pool import ReqToTokenPool
 from sglang.srt.platforms import current_platform
+from sglang.srt.runtime_context import override_platform
 from sglang.srt.server_args import ServerArgs
 from sglang.srt.speculative.dflash_draft_ring import (
     DFlashDraftKVRing,
@@ -85,6 +86,14 @@ class TestResolveDraftKVRing(CustomTestCase):
             with self.subTest(backend=backend), _switch():
                 args = _args(speculative_draft_attention_backend=backend)
                 self.assertTrue(self._resolve(args))
+
+    def test_triton_rail_reads_the_ring_only_on_gfx942_without_dcp(self):
+        triton = dict(speculative_draft_attention_backend="triton")
+        with _switch(), override_platform(is_gfx942=True, is_gfx95=False):
+            self.assertTrue(self._resolve(_args(dcp_size=1, **triton)))
+            self._assert_rejected(_args(dcp_size=8, **triton), draft_cfg=None)
+        with _switch(), override_platform(is_gfx942=False, is_gfx95=False):
+            self._assert_rejected(_args(dcp_size=1, **triton), draft_cfg=None)
 
     def test_on_under_pd_over_mooncake(self):
         with _switch():

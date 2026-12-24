@@ -1,4 +1,4 @@
-"""KDA chain spec-verify on gfx950 in one HIP kernel (kda_verify_gfx950)."""
+"""KDA chain spec-verify on gfx950 and gfx942 in one HIP kernel (kda_verify_gfx950)."""
 
 from typing import Optional
 
@@ -40,6 +40,8 @@ def kda_chain_verify_gfx950(
         retrieve_next_token is not None
         or retrieve_next_sibling is not None
         or retrieve_parent_token is not None
+        # The HIP kernel addresses the ring by SSM slot only.
+        or "ring_indices" in ring_kwargs
         or layer.bias is not None
         or not isinstance(layer.conv_weights, torch.Tensor)
         # the kernel reads these as fp32 / int32 without checking
@@ -77,7 +79,9 @@ def kda_chain_verify_gfx950(
         )
     ):
         return None
-    print_info_once(f"KDA chain verify: gfx950 HIP kernel, {draft_token_num} tokens")
+    print_info_once(
+        f"KDA chain verify: HIP kda_verify_gfx950, {draft_token_num} tokens"
+    )
     return kda_verify_gfx950(
         mixed_qkv=mixed_qkv,
         conv_weight=layer.conv_weights,

@@ -9,8 +9,9 @@ draft KV depends on its own target hidden state alone, so each request keeps
 
 ``loc % dcp`` stays the owner rank, so the draft pool's sharded writers work
 unchanged. Row 0 takes the writes no window reads. ``DFlashDraftKVRing.locs``,
-``dflash_ring_block_locs`` and ``mla_window_sparse_indices(ring_rows_per_req=)``
-compute this layout and change together.
+``dflash_ring_block_locs``, ``dflash_ring_window_rail`` and
+``mla_window_sparse_indices(ring_rows_per_req=)`` compute this layout and change
+together.
 
 ``min_pos`` floors each request's window at its prefix-cache hit, whose draft
 KV the ring never had.
@@ -35,6 +36,9 @@ import numpy as np
 import torch
 
 from sglang.kernels.ops.speculative.dflash_ring_locs import dflash_ring_block_locs
+from sglang.kernels.ops.speculative.dflash_ring_window_rail import (
+    dflash_ring_window_rail,
+)
 from sglang.srt.arg_groups.choices import DFLASH_MLA_ONLY_DRAFT_BACKENDS
 from sglang.srt.runtime_context import (
     get_parallel,
@@ -60,6 +64,12 @@ def dflash_draft_reads_rows_by_position(
     return draft_backend in DFLASH_MLA_ONLY_DRAFT_BACKENDS or (
         dcp_size > 1 and draft_backend == dflash_dcp_mla_draft_backend()
     )
+
+
+def dflash_draft_rail_reads_ring(draft_backend: Optional[str], dcp_size: int) -> bool:
+    """Whether an MLA draft on ``draft_backend`` reads its ring through the window
+    rail of the Triton extend kernel: gfx942 without DCP, tested on MI325X only."""
+    return draft_backend == "triton" and dcp_size == 1 and get_platform().is_gfx942
 
 
 def draft_kv_ring_unsupported_reason(
@@ -97,7 +107,10 @@ def draft_kv_ring_unsupported_reason(
             draft_window_size=draft_window_size,
             is_cuda=is_cuda,
         )
-    if not dflash_draft_reads_rows_by_position(draft_backend, dcp_size):
+    if not (
+        dflash_draft_reads_rows_by_position(draft_backend, dcp_size)
+        or dflash_draft_rail_reads_ring(draft_backend, dcp_size)
+    ):
         return f"draft backend {draft_backend!r} has no window index path"
     if draft_window_size is not None:
         return "--speculative-draft-window-size keeps the compact draft table"
@@ -291,6 +304,42 @@ class DFlashDraftKVRing:
         )
         # The kernel's sink is one row.
         return locs + (self.sink_rows - 1) if self.paged else locs
+
+    def window_rail(
+        self,
+        req_pool_indices: torch.Tensor,
+        seq_lens: torch.Tensor,
+        *,
+        window: int,
+        indptr: torch.Tensor,
+        out: Optional[torch.Tensor] = None,
+    ) -> Tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+        """The CSR rail of each request's last ``window`` positions before
+        ``seq_lens``, floored at ``min_pos``: ``(indptr, rows, lens, starts)``, as
+        ``update_sliding_window_buffer`` builds it from ``req_to_token``."""
+        if self.paged or self.dcp_size != 1:
+            raise ValueError("A window rail reads an unpaged ring without DCP.")
+        bs = int(seq_lens.numel())
+        # The rail kernel reads by element: a strided view would give other requests.
+        req_pool_indices = req_pool_indices[:bs].to(torch.int64).contiguous()
+        ends = seq_lens.to(torch.int64)
+        floors = self.min_pos[req_pool_indices].to(torch.int64)
+        starts = torch.maximum(ends - window, floors)
+        # A padded row's slot may carry another request's floor.
+        lens = torch.clamp_min(ends - starts, 0)
+        indptr[1 : bs + 1] = torch.cumsum(lens, dim=0)
+        indptr = indptr[: bs + 1]
+        if out is None:
+            out = torch.empty(bs * window, dtype=torch.int64, device=ends.device)
+        dflash_ring_window_rail(
+            req_pool_indices=req_pool_indices,
+            starts=starts,
+            indptr=indptr,
+            out=out,
+            rows_per_req=self.rows_per_req,
+            max_rail_len=window,
+        )
+        return indptr, out, lens, starts
 
     def warm_block_locs(self, max_bs: int, block_size: int) -> None:
         device = self.min_pos.device
