@@ -502,29 +502,20 @@ top-p 0.95). A task counts when all of its hidden tests pass.
 - `API_URL` changes the address at which the task containers call the
   server: `http://172.17.0.1/v1`, the docker bridge of the host.
 
-EvalScope ends with its `Overall report table`. A task that ends without a
-result is left out of the score (`score computed from 108/113 successful
-samples; 5 errored`), for example when the registry refuses the pull of its
-image (`toomanyrequests: Rate exceeded`). To run only the tasks without a
-result and get the score of all, continue the run:
+EvalScope ends with its `Overall report table`. From the run of 2026-12-25, on
+a fresh install, with DFLASH:
 
-```bash
-./run_deepswe.sh --use-cache "$PWD/logs/deepswe/<timestamp>"
-```
+| Model | Dataset | Metric | Subset | Num | Correct | Score |
+|:---|:---|:---|:---|---:|---:|---:|
+| Kimi-K3.1-Pro | DeepSWE | Accuracy | test | 112 | 85 | 75.9% |
 
-The run of 2026-12-23, on a fresh install, with DFLASH, continued on 2026-12-24:
+`Num` is the tasks with a result: a task that ends without one is left out of
+the score (`score computed from 112/113 successful samples; 1 errored`). The
+section Troubleshooting has the causes, and how far the score moves from run
+to run. The run took 5 hours 14 minutes, with the images of the tasks pulled
+ahead. A decode step gave a request 2.75 tokens on average.
 
-| Tasks with a result | Passed | Score |
-|---:|---:|---:|
-| 113 | 84 | 74.3% |
-
-The run itself took 4 h 27 min and passed 79 of 108 (73.2%); the pull of five
-images was refused. These five tasks ran a day later on the same code, again on
-a fresh install, in 20 minutes, and all five passed. A decode step gave a
-request 2.75 tokens on average.
-
-The model card's 75.5 was measured with Claude
-Code as the agent.
+The model card's 75.5 was measured with Claude Code as the agent.
 
 The files of a run are in `logs/deepswe/<timestamp>/`: the report in
 `reports/`, and in `deep_swe_jobs/<task>/<trial>/` the agent's trajectory
@@ -756,3 +747,22 @@ Requests that a server with DFLASH treats differently:
   sizes.
 - `[aiter] WARNING: NUMA balancing is enabled, which may cause errors` at
   startup: NUMA balancing is on. Switch it off before the launch, section 3.
+- The DeepSWE score differs from the one above: it changes from run to run,
+  because the agent's steps are sampled at temperature 1.0 and top-p 0.95. Two runs of the
+  same code scored within 2 points of each other, but 30 of 110 tasks passed in
+  only one of them. The standard deviation of one run is about 3 points, so two
+  runs a few points apart do not show a regression.
+- `toomanyrequests: Rate exceeded` in a DeepSWE run: the registry limits the
+  pulls and refused the image of a task, which then has no result. Pull the
+  image by hand (`docker pull`, with the `docker_image` of
+  `logs/deepswe/deep-swe/tasks/<task>/task.toml`) and continue the run, which
+  runs only the tasks without a result and gives the score of all:
+  `./run_deepswe.sh --use-cache "$PWD/logs/deepswe/<timestamp>"`.
+- `VerifierTimeoutError: Verifier execution timed out after 1800.0 seconds` in a
+  DeepSWE run: the hidden tests of a task did not end within their 30 minutes,
+  and the task has no result. In the run above the agent's patch made the tests
+  of `koota-query-predicates` hang.
+- `EMFILE: too many open files, watch`, or `mongod` with `Aborted (core dumped)`,
+  in the test output of a DeepSWE task (`verifier/`): the inotify limit or the
+  open-file limit of section 1 is not raised. The inotify limit is back at its
+  default after a reboot of the host.
